@@ -1,0 +1,918 @@
+From 6a2ea6db81c3b6f4d811a2790e1977375259c2e9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 10:04:20 +0000
+Subject: [PATCH 4/8] feat(partners): store the details and areas of routes in
+ the harvest
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Ct7g9UZDXmQZsP2JxiG5A3
+---
+ c2corg_api/jobs/harvest_partner_outings.py   |  48 ++-
+ c2corg_api/jobs/partner_route_details.py     | 177 +++++++++
+ c2corg_api/jobs/partner_routes.py            |  83 +++--
+ c2corg_api/tests/jobs/test_partner_routes.py | 359 ++++++++++---------
+ common.ini.in                                |   3 +
+ config/env.default                           |   4 +
+ 6 files changed, 473 insertions(+), 201 deletions(-)
+ create mode 100644 c2corg_api/jobs/partner_route_details.py
+
+diff --git a/c2corg_api/jobs/harvest_partner_outings.py b/c2corg_api/jobs/harvest_partner_outings.py
+index b879f079..7e96957d 100644
+--- a/c2corg_api/jobs/harvest_partner_outings.py
++++ b/c2corg_api/jobs/harvest_partner_outings.py
+@@ -30,6 +30,10 @@ from sqlalchemy.orm import Session
+ from c2corg_api.harvest.harvester import Harvester, Payload, Stored
+ from c2corg_api.harvest.policy import Policy
+ from c2corg_api.jobs.partner_locations import resolve_locations
++from c2corg_api.jobs.partner_route_details import (
++    details_transport,
++    harvest_route_details,
++)
+ from c2corg_api.jobs.partner_routes import upsert_routes
+ from c2corg_api.jobs.partner_tracks import harvest_tracks, track_transport
+ from c2corg_api.models import DBSession, schema
+@@ -236,24 +240,29 @@ def upsert_outings(session, outings, now, area_ids=None):
+     return ids
+ 
+ 
+-def assign_areas(session, ids=None):
++def assign_areas(session, ids=None, table='partner_outings'):
+     """Set `area_ids` to the areas containing the point of the outings.
+ 
+     All the outings when `ids` is None. Redirected areas are ignored. The
+     outings placed at the centroid of their region keep the areas of the
+-    region (`partner_locations`): the centroid is not where they are. Does not
+-    commit.
++    region (`partner_locations`): the centroid is not where they are. With
++    `table='partner_routes'`, the same for the routes, by their summit point
++    (their start point when they have no summit). Does not commit.
+     """
++    if table == 'partner_routes':
++        point, where = 'COALESCE(p.geom, p.start_geom)', 'TRUE'
++    else:
++        point, where = 'p.geom', "p.geom_quality <> 'area_centroid'"
+     # ST_Intersects: the predicate of area_association.update_areas_for_document
+     sql = f"""
+-        UPDATE {schema}.partner_outings p SET area_ids = COALESCE((
++        UPDATE {schema}.{table} p SET area_ids = COALESCE((
+             SELECT array_agg(g.document_id ORDER BY g.document_id)
+             FROM {schema}.documents_geometries g
+             JOIN {schema}.areas a ON a.document_id = g.document_id
+             JOIN {schema}.documents d
+               ON d.document_id = a.document_id AND d.redirects_to IS NULL
+-            WHERE ST_Intersects(g.geom_detail, p.geom)), '{{}}')
+-        WHERE p.geom IS NOT NULL AND p.geom_quality <> 'area_centroid'"""  # nosec B608 (constant SQL)
++            WHERE ST_Intersects(g.geom_detail, {point})), '{{}}')
++        WHERE {point} IS NOT NULL AND {where}"""  # nosec B608 (constant SQL)
+     if ids is None:
+         session.execute(text(sql))
+     elif ids:
+@@ -507,8 +516,9 @@ def _store(session, result, shift, now, settings, skipped, lookups):
+     if located:
+         log.info('Partner outings located from their hints: %s', dict(located))
+     ids = upsert_outings(session, kept, now, area_ids)
+-    upsert_routes(session, kept, now)
++    route_ids = upsert_routes(session, kept, now)
+     assign_areas(session, ids)
++    assign_areas(session, route_ids, 'partner_routes')
+     return len(ids)
+ 
+ 
+@@ -590,6 +600,9 @@ class PartnerHarvester(Harvester):
+                 tracks = self._tracks(session, now)
+                 if tracks is not None:
+                     summary['tracks'] = tracks
++                details = self._route_details(session, now)
++                if details is not None:
++                    summary['route_details'] = details
+         if status in FAILURE_STATUSES:
+             raise PartnerRunFailed(f'{status}: {summary["status_detail"]}')
+         return Payload(json.dumps(summary, sort_keys=True).encode(), 'application/json')
+@@ -611,6 +624,27 @@ class PartnerHarvester(Harvester):
+             session.rollback()
+             return None
+ 
++    def _route_details(self, session, now):
++        """Run the third phase: a few route pages (partner_routes). Never raises."""
++        try:
++            directory = self.settings.get('partners.fixtures_dir') or (
++                DEFAULT_FIXTURES_DIR
++            )
++            transport = details_transport(self.adapter_cls, self.settings, directory)
++            if transport is None:
++                return None
++            counts, read = harvest_route_details(
++                session, self.adapter_cls, transport, now
++            )
++            if read:
++                assign_areas(session, read, 'partner_routes')
++                session.commit()
++            return counts
++        except Exception:
++            log.exception('Partner route details %s failed', self.adapter_cls.name)
++            session.rollback()
++            return None
++
+     def store(self, session, source, payload):
+         # stored by fetch; a run that wrote outings is a publication
+         summary = json.loads(payload.content)
+diff --git a/c2corg_api/jobs/partner_route_details.py b/c2corg_api/jobs/partner_route_details.py
+new file mode 100644
+index 00000000..6f4ca13f
+--- /dev/null
++++ b/c2corg_api/jobs/partner_route_details.py
+@@ -0,0 +1,177 @@
++"""The details of the partner routes: a slow phase of a harvest run.
++
++What a listing gives of a route (id, name, sometimes a point) is not enough to
++filter and match it. After the outings and their routes are stored, a few routes
++of a source get their own page read, as the GPX tracks (`partner_tracks`): at
++most `partners.route_details_per_run` pages (3 by default, 0 turns the phase
++off; the adapter can lower it: `ROUTE_DETAILS_PER_RUN`), one every
++`partners.route_details_interval_seconds` (10 s at least), with a transport and
++a request budget of their own, so a slow page never makes the source `down`.
++
++The routes never read come first, the ones with the newest outing first, then
++the `failed` ones, tried again after 1, 2, 4... hours, at most MAX_ATTEMPTS
++times. A page that is not usable (404, nothing read) is `invalid`. A block (403,
++challenge) stops the phase for this run.
++
++An adapter with a page for its routes has `route_details_url(external_id, url)`
++(None: no page for this route) and `parse_route_details(markup)` (a dict of
++`lon`, `lat` (the summit), `elevation_max`, `summit_name`; None when nothing is
++read). What is read overwrites what the listing gave, never with a missing
++value. gulliver.it has no phase: its route lookup is read with its outings.
++Older routes are filled by more runs, or a bigger budget.
++"""
++
++import logging
++from pathlib import Path
++
++from sqlalchemy import text
++
++from c2corg_api.jobs.partner_tracks import MIN_INTERVAL_S, TIMEOUT_S
++from c2corg_api.models import schema
++from c2corg_api.partners.adapter import SourceBlocked, SourceDown
++from c2corg_api.partners.model import RateLimit
++from c2corg_api.partners.transport import FixtureTransport, HttpTransport
++
++log = logging.getLogger(__name__)
++
++DEFAULT_PER_RUN = 3
++MAX_ATTEMPTS = 4
++MAX_BYTES = 2_000_000
++# the fixtures of a source: `<fixtures>/<source>_route_details/`
++FIXTURES_SUFFIX = '_route_details'
++
++
++def _setting(settings, name, default, cast):
++    value = str(settings.get(f'partners.route_details_{name}', '') or '').strip()
++    return cast(value) if value else default
++
++
++def per_run(settings, adapter_cls):
++    """Return the pages a run reads: the setting, at most the adapter's own."""
++    wanted = max(_setting(settings, 'per_run', DEFAULT_PER_RUN, int), 0)
++    return min(wanted, getattr(adapter_cls, 'ROUTE_DETAILS_PER_RUN', wanted))
++
++
++def details_transport(adapter_cls, settings, fixtures_dir=None):
++    """Return the transport of the phase, or None (no phase for this source)."""
++    count = per_run(settings, adapter_cls)
++    if count == 0 or not hasattr(adapter_cls, 'parse_route_details'):
++        return None
++    interval = max(
++        _setting(settings, 'interval_seconds', MIN_INTERVAL_S, float), MIN_INTERVAL_S
++    )
++    rate = RateLimit(interval, count, TIMEOUT_S)
++    if str(settings.get('partners.transport') or 'http').strip().lower() == 'http':
++        return HttpTransport(rate, max_bytes=MAX_BYTES)
++    name = adapter_cls.name + FIXTURES_SUFFIX
++    if fixtures_dir is None or not (Path(fixtures_dir) / name).is_dir():
++        return None
++    return FixtureTransport(Path(fixtures_dir), name, rate=rate)
++
++
++def _due(session, source, now, limit):
++    """Return `(id, external_id, url)` of the routes to read, new ones first."""
++    rows = session.execute(
++        text(
++            f"""
++            SELECT r.id, r.external_id, r.url,
++                   (SELECT max(o.date) FROM {schema}.partner_outing_routes l
++                    JOIN {schema}.partner_outings o ON o.id = l.outing_id
++                    WHERE l.route_id = r.id) AS last_date
++            FROM {schema}.partner_routes r
++            WHERE r.source = :source AND r.url IS NOT NULL
++              AND (r.details_status IS NULL
++                   OR (r.details_status = 'failed'
++                       AND r.details_attempts < :max_attempts
++                       AND r.details_fetched_at < :now - make_interval(
++                           hours => power(2, r.details_attempts - 1)::int)))
++            ORDER BY (r.details_status IS NULL) DESC, last_date DESC NULLS LAST, r.id
++            LIMIT :limit"""  # nosec B608 (constant SQL, values bound)
++        ),
++        {'source': source, 'now': now, 'max_attempts': MAX_ATTEMPTS, 'limit': limit},
++    )
++    return [(row.id, row.external_id, row.url) for row in rows]
++
++
++def _mark(session, route_id, status, now, attempts=1):
++    session.execute(
++        text(
++            f"""
++            UPDATE {schema}.partner_routes
++            SET details_status = :status, details_fetched_at = :now,
++                details_attempts = details_attempts + :attempts
++            WHERE id = :id"""  # nosec B608 (constant SQL, values bound)
++        ),
++        {'status': status, 'now': now, 'id': route_id, 'attempts': attempts},
++    )
++
++
++def _store(session, route_id, values, now):
++    """Overwrite the route with what was read, never with a missing value."""
++    session.execute(
++        text(
++            f"""
++            UPDATE {schema}.partner_routes SET
++                elevation_max = COALESCE(:elevation_max, elevation_max),
++                summit_name = COALESCE(:summit_name, summit_name),
++                geom_quality = CASE WHEN CAST(:lon AS float) IS NULL
++                                    THEN geom_quality ELSE 'summit' END,
++                geom = COALESCE(
++                    ST_Transform(ST_SetSRID(ST_MakePoint(:lon, :lat), 4326), 3857),
++                    geom)
++            WHERE id = :id"""  # nosec B608 (constant SQL, values bound)
++        ),
++        {
++            'id': route_id,
++            'elevation_max': values.get('elevation_max'),
++            'summit_name': values.get('summit_name'),
++            'lon': values.get('lon'),
++            'lat': values.get('lat'),
++        },
++    )
++    _mark(session, route_id, 'ok', now, attempts=0)
++
++
++def harvest_route_details(session, adapter_cls, transport, now):
++    """Read the due route pages of a source; return `(counts, route ids read)`.
++
++    Commits each page on its own. Never raises for a page; a block stops the
++    phase. The caller refreshes the areas and matches of the routes read.
++    """
++    counts = {'ok': 0, 'failed': 0, 'invalid': 0}
++    read = []
++    source = adapter_cls.name
++    due = _due(session, source, now, transport.rate.max_requests_per_run)
++    for route_id, external_id, url in due:
++        page = adapter_cls.route_details_url(external_id, url)
++        if page is None:
++            continue
++        stop = False
++        try:
++            response = transport.get(page)
++        except SourceBlocked as e:
++            _mark(session, route_id, 'failed', now)
++            counts['failed'] += 1
++            log.warning('Partner route details %s: blocked, stopped: %s', source, e)
++            stop = True
++        except SourceDown as e:
++            _mark(session, route_id, 'failed', now)
++            counts['failed'] += 1
++            stop = 'budget' in str(e)
++        else:
++            values = None
++            if response.status == 200:
++                values = adapter_cls.parse_route_details(response.text('utf-8'))
++            if values:
++                _store(session, route_id, values, now)
++                counts['ok'] += 1
++                read.append(route_id)
++            else:
++                _mark(session, route_id, 'invalid', now)
++                counts['invalid'] += 1
++        session.commit()
++        if stop:
++            break
++    if due:
++        log.info('Partner route details %s: %s', source, counts)
++    return counts, read
+diff --git a/c2corg_api/jobs/partner_routes.py b/c2corg_api/jobs/partner_routes.py
+index cba772d8..a184e795 100644
+--- a/c2corg_api/jobs/partner_routes.py
++++ b/c2corg_api/jobs/partner_routes.py
+@@ -8,7 +8,7 @@ outings of one route share a row, and links each outing to its routes
+ (`partner_outing_routes`).
+ """
+ 
+-from sqlalchemy import delete, func, null, select, tuple_
++from sqlalchemy import delete, func, literal_column, null, select, tuple_
+ from sqlalchemy.dialects.postgresql import insert
+ 
+ from c2corg_api.models.partner_outing import (
+@@ -19,46 +19,66 @@ from c2corg_api.models.partner_outing import (
+ 
+ BATCH_SIZE = 500
+ # the fields of a route a later sighting fills when an earlier one had none
+-_OPTIONAL = ('url', 'summit_name', 'elevation_max', 'lon', 'lat')
++_OPTIONAL = (
++    'url',
++    'summit_name',
++    'elevation_max',
++    'lon',
++    'lat',
++    'start_lon',
++    'start_lat',
++    'lang',
++)
++# the union of the activities of the outings of the route, sorted
++_ACTIVITIES = (
++    'ARRAY(SELECT DISTINCT a FROM unnest(guidebook.partner_routes.activities'
++    ' || EXCLUDED.activities) a ORDER BY a)'
++)
+ 
+ 
+-def _merge(routes):
++def _merge(sightings):
+     """Return one dict per route, the fields of all its sightings in the run.
+ 
+-    The first sighting gives the title; a field it lacks is taken from a later
+-    one (the url of a gipfelbuch route is only on some of its reports).
++    `sightings` are `(outing, route)`. The first one gives the title; a field it
++    lacks is taken from a later one (the url of a gipfelbuch route is only on
++    some of its reports). The activities are those of all the outings.
+     """
+     merged = {}
+-    for source, route in routes:
+-        key = (source, route.external_id)
++    for outing, route in sightings:
++        key = (outing.source, route.external_id)
+         values = merged.get(key)
+         if values is None:
+-            merged[key] = {
+-                'source': source,
++            values = merged[key] = {
++                'source': outing.source,
+                 'external_id': route.external_id,
+                 'title': route.title,
+-                'geom_quality': route.geom_quality,
++                'activities': set(),
+                 **{name: getattr(route, name) for name in _OPTIONAL},
+             }
+-            continue
++        values['activities'].update(outing.activities)
+         for name in _OPTIONAL:
+-            if values[name] is None and getattr(route, name) is not None:
++            if values[name] is None:
+                 values[name] = getattr(route, name)
+-                if name == 'lon':
+-                    values['geom_quality'] = route.geom_quality
+     return list(merged.values())
+ 
+ 
++def _point(lon, lat):
++    if lon is None or lat is None:
++        return null()
++    return func.ST_Transform(func.ST_SetSRID(func.ST_MakePoint(lon, lat), 4326), 3857)
++
++
+ def _row(values, now):
+     lon, lat = values.pop('lon'), values.pop('lat')
+-    if lon is not None and lat is not None:
+-        geom = func.ST_Transform(
+-            func.ST_SetSRID(func.ST_MakePoint(lon, lat), 4326), 3857
+-        )
+-    else:
+-        geom = null()
+-        values['geom_quality'] = 'none'
+-    return {**values, 'geom': geom, 'fetched_at': now}
++    start = _point(values.pop('start_lon'), values.pop('start_lat'))
++    return {
++        **values,
++        'geom_quality': 'none' if lon is None or lat is None else 'summit',
++        'activities': sorted(values['activities']),
++        'geom': _point(lon, lat),
++        'start_geom': start,
++        'fetched_at': now,
++    }
+ 
+ 
+ def _upsert_batch(session, routes, now):
+@@ -70,6 +90,9 @@ def _upsert_batch(session, routes, now):
+         constraint='uq_partner_routes_source_external_id',
+         set_={
+             'title': excluded.title,
++            'lang': func.coalesce(excluded.lang, stored.lang),
++            'activities': literal_column(_ACTIVITIES),
++            'start_geom': func.coalesce(excluded.start_geom, stored.start_geom),
+             'url': func.coalesce(excluded.url, stored.url),
+             'summit_name': func.coalesce(excluded.summit_name, stored.summit_name),
+             'elevation_max': func.coalesce(
+@@ -100,17 +123,19 @@ def upsert_routes(session, outings, now):
+ 
+     The outings must be stored already. A known route keeps its id and
+     `first_seen_at`; its title is updated, and a field the new sighting lacks
+-    (url, summit, elevation, position) keeps its stored value. The links of an
+-    outing that names routes are replaced by those of this run; an outing that
+-    names none this run keeps its links (its detail page may just not have been
+-    read this time). Returns the number of routes upserted. Does not commit.
++    (url, summit, elevation, positions) keeps its stored value; its activities
++    are merged with those of the outing. The links of an outing that names
++    routes are replaced by those of this run; an outing that names none this
++    run keeps its links (its detail page may just not have been read this
++    time). A route is never deleted. Returns the ids of the routes upserted. Does
++    not commit.
+     """
+     # one statement cannot update a row twice: the last occurrence wins, as in
+     # upsert_outings
+     unique = {(o.source, o.external_id): o for o in outings if o.routes}
+     if not unique:
+-        return 0
+-    routes = _merge((o.source, route) for o in unique.values() for route in o.routes)
++        return []
++    routes = _merge((o, route) for o in unique.values() for route in o.routes)
+     route_ids = {}
+     for start in range(0, len(routes), BATCH_SIZE):
+         route_ids.update(
+@@ -143,4 +168,4 @@ def upsert_routes(session, outings, now):
+                 ]
+             )
+         )
+-    return len(route_ids)
++    return list(route_ids.values())
+diff --git a/c2corg_api/tests/jobs/test_partner_routes.py b/c2corg_api/tests/jobs/test_partner_routes.py
+index dc379062..c5fd805a 100644
+--- a/c2corg_api/tests/jobs/test_partner_routes.py
++++ b/c2corg_api/tests/jobs/test_partner_routes.py
+@@ -1,4 +1,4 @@
+-"""The routes of the partner outings: `partner_routes` and the links of the outings."""
++"""The routes of the partner outings: `partner_routes`, their links, their matches."""
+ 
+ import datetime
+ 
+@@ -8,13 +8,17 @@ from sqlalchemy.orm import Session
+ 
+ from c2corg_api.jobs import harvest_partner_outings as job
+ from c2corg_api.jobs.partner_routes import upsert_routes
++from c2corg_api.models.area import Area
++from c2corg_api.models.document import DocumentGeometry, DocumentLocale
+ from c2corg_api.models.partner_outing import (
+     PartnerOuting,
+     PartnerOutingRoute,
+     PartnerRoute,
+ )
+ from c2corg_api.partners import normalise
++from c2corg_api.partners.adapter import SourceBlocked, SourceDown
+ from c2corg_api.partners.model import FetchResult, HarvestedRoute
++from c2corg_api.partners.transport import HttpResponse
+ from c2corg_api.tests.jobs.test_harvest_partner_outings import (
+     NOW,
+     SETTINGS,
+@@ -24,6 +28,7 @@ from c2corg_api.tests.jobs.test_harvest_partner_outings import (
+     run,
+     source_row,
+ )
++from c2corg_api.tests.jobs.test_partner_locations_e2e import box
+ 
+ 
+ @pytest.fixture
+@@ -39,9 +44,9 @@ def route(external_id='r1', title='Summit, North face', **kwargs):
+ 
+ def store(db, outings, now=NOW):
+     job.upsert_outings(db, outings, now)
+-    count = upsert_routes(db, outings, now)
++    ids = upsert_routes(db, outings, now)
+     db.flush()
+-    return count
++    return ids
+ 
+ 
+ def routes_of(db, source='fake'):
+@@ -67,207 +72,231 @@ def links(db, source='fake'):
+     return result
+ 
+ 
+-def test_outings_of_one_route_share_it(db):
+-    count = store(
++def test_outings_share_a_route_and_merge_what_they_know(db):
++    ids = store(
+         db,
+         [
+-            outing('1', routes=(route(url='https://fake.example/r/1'),)),
+-            outing('2', routes=(route(),)),
++            outing('1', routes=(route(url='https://fake.example/r/1', lang='fr'),)),
++            outing(
++                '2', activities=('hiking',), routes=(route('b'), route(), route('b'))
++            ),
+             outing('3'),  # no route
+         ],
+     )
+-    assert count == 1
+-    routes = routes_of(db)
+-    assert list(routes) == ['r1']
+-    assert routes['r1'].title == 'Summit, North face'
+-    assert routes['r1'].url == 'https://fake.example/r/1'  # from the first one
+-    assert links(db) == {'1': ['r1'], '2': ['r1']}
+-
+-
+-def test_several_routes_keep_their_order(db):
+-    store(db, [outing('1', routes=(route('b'), route('a'), route('b')))])
+-    assert links(db) == {'1': ['b', 'a']}
+-
+-
+-def test_route_columns(db):
++    assert len(ids) == 2
++    assert links(db) == {'1': ['r1'], '2': ['b', 'r1']}
++    row = routes_of(db)['r1']
++    # the title of the first sighting, the fields it lacks from the next ones
++    assert (row.title, row.url, row.lang) == (
++        'Summit, North face',
++        'https://fake.example/r/1',
++        'fr',
++    )
++    assert set(row.activities) == {'hiking', 'skitouring'}
++
++
++def test_reupsert_keeps_what_the_new_sighting_lacks(db):
++    full = route(
++        url='https://fake.example/r/1',
++        summit_name='Summit',
++        elevation_max=3001,
++        lon=6.5,
++        lat=45.5,
++        start_lon=6.4,
++        start_lat=45.4,
++        lang='fr',
++    )
++    store(db, [outing('1', routes=(full,))])
++    first = routes_of(db)['r1']
++    first_id, first_seen = first.id, first.first_seen_at
++    later = NOW + datetime.timedelta(hours=1)
+     store(
+         db,
+-        [
+-            outing(
+-                '1',
+-                routes=(
+-                    route(
+-                        url='https://fake.example/r/1',
+-                        summit_name='Summit',
+-                        elevation_max=3001,
+-                        lon=6.5,
+-                        lat=45.5,
+-                        geom_quality='summit',
+-                    ),
+-                ),
+-            )
+-        ],
++        [outing('2', activities=('hiking',), routes=(route(title='Renamed'),))],
++        later,
+     )
+     row = routes_of(db)['r1']
+-    assert (row.summit_name, row.elevation_max, row.geom_quality) == (
++    assert (row.id, row.first_seen_at, row.fetched_at) == (first_id, first_seen, later)
++    assert (row.title, row.url, row.summit_name, row.elevation_max, row.lang) == (
++        'Renamed',
++        'https://fake.example/r/1',
+         'Summit',
+         3001,
+-        'summit',
++        'fr',
+     )
+-    lon, lat = db.execute(
++    assert row.geom_quality == 'summit'
++    assert set(row.activities) == {'hiking', 'skitouring'}
++    points = db.execute(
+         select(
+             func.ST_X(func.ST_Transform(PartnerRoute.geom, 4326)),
+-            func.ST_Y(func.ST_Transform(PartnerRoute.geom, 4326)),
+-        ).where(PartnerRoute.id == row.id)
++            func.ST_X(func.ST_Transform(PartnerRoute.start_geom, 4326)),
++        ).where(PartnerRoute.id == first_id)
+     ).one()
+-    assert (round(lon, 6), round(lat, 6)) == (6.5, 45.5)
+-    assert row.first_seen_at is not None and row.fetched_at == NOW
+-
+-
+-def test_reupsert_updates_and_keeps_what_the_new_sighting_lacks(db):
+-    store(
+-        db,
+-        [
+-            outing(
+-                '1',
+-                routes=(
+-                    route(
+-                        url='https://fake.example/r/1',
+-                        summit_name='Summit',
+-                        lon=6.5,
+-                        lat=45.5,
+-                        geom_quality='start',
+-                    ),
+-                ),
+-            )
+-        ],
+-    )
+-    first = routes_of(db)['r1']
+-    first_id, first_seen = first.id, first.first_seen_at
+-    later = NOW + datetime.timedelta(hours=1)
+-    store(db, [outing('2', routes=(route(title='Renamed'),))], now=later)
+-    row = routes_of(db)['r1']
+-    assert (row.id, row.first_seen_at) == (first_id, first_seen)
+-    assert row.title == 'Renamed'
+-    assert row.url == 'https://fake.example/r/1'
+-    assert row.summit_name == 'Summit'
+-    assert row.geom is not None and row.geom_quality == 'start'
+-    assert row.fetched_at == later
++    assert [round(x, 3) for x in points] == [6.5, 6.4]
+     assert links(db) == {'1': ['r1'], '2': ['r1']}
+ 
+ 
+-def test_the_links_of_an_outing_follow_its_routes(db):
++def test_links_follow_the_routes_of_the_outing_and_routes_are_kept(db):
+     store(db, [outing('1', routes=(route('a'), route('b')))])
+-    # the outing names another route: its links are replaced
+-    store(db, [outing('1', routes=(route('c'),))])
+-    assert links(db) == {'1': ['c']}
+-    # it names none this run (its detail page was not read): the links stay
+-    store(db, [outing('1')])
++    store(db, [outing('1', routes=(route('c'),))])  # replaced
++    store(db, [outing('1')])  # names none this run: kept
+     assert links(db) == {'1': ['c']}
+-    # the routes are kept, linked or not
+-    assert set(routes_of(db)) == {'a', 'b', 'c'}
++    # never purged: not with their outing, not with the retention of the outings
++    db.execute(delete(PartnerOuting))
++    job.purge_partner_outings(db, NOW, 1)
++    assert links(db) == {} and set(routes_of(db)) == {'a', 'b', 'c'}
+ 
+ 
+-def test_same_route_id_in_two_sources(db):
++def test_same_route_id_in_two_sources_and_batches(db, monkeypatch):
++    monkeypatch.setattr('c2corg_api.jobs.partner_routes.BATCH_SIZE', 2)
+     store(
+         db,
+         [
+-            outing('1', source='one', routes=(route(title='One'),)),
+-            outing('1', source='two', routes=(route(title='Two'),)),
++            outing(str(i), source=s, routes=(route(f'r{i}'), route()))
++            for i in range(3)
++            for s in ('one', 'two')
+         ],
+     )
+-    assert routes_of(db, 'one')['r1'].title == 'One'
+-    assert routes_of(db, 'two')['r1'].title == 'Two'
+-    assert links(db, 'one') == {'1': ['r1']} == links(db, 'two')
+-
+-
+-def test_batches(db, monkeypatch):
+-    monkeypatch.setattr('c2corg_api.jobs.partner_routes.BATCH_SIZE', 2)
+-    outings = [
+-        outing(str(i), routes=(route(f'r{i % 3}'), route(f'x{i}'))) for i in range(5)
+-    ]
+-    assert store(db, outings) == 3 + 5
+-    assert len(links(db)) == 5
+-
+-
+-def test_deleting_an_outing_deletes_its_links_not_the_route(db):
+-    store(db, [outing('1', routes=(route(),)), outing('2', routes=(route(),))])
+-    db.execute(delete(PartnerOuting).where(PartnerOuting.external_id == '1'))
+-    assert links(db) == {'2': ['r1']}
+-    assert list(routes_of(db)) == ['r1']
+-
++    assert set(routes_of(db, 'one')) == {'r0', 'r1', 'r2'}
++    assert links(db, 'two')['2'] == ['r2', 'r1']
++    assert upsert_routes(db, [outing('x')], NOW) == [] == upsert_routes(db, [], NOW)
+ 
+-def test_nothing_to_store(db):
+-    assert upsert_routes(db, [outing('1')], NOW) == 0
+-    assert upsert_routes(db, [], NOW) == 0
+ 
++def test_the_run_stores_the_routes_and_their_areas(db):
++    area = Area(area_type='range', locales=[DocumentLocale(lang='fr', title='Zone')])
++    area.geometry = DocumentGeometry(geom_detail=box(6.4, 45.4, 6.6, 45.6))
++    db.add(area)
++    db.flush()
+ 
+-def test_the_run_stores_the_routes(db):
+     def fetch(ctx):
+         return FetchResult(
+             outings=[
+-                outing('1', routes=(route(),)),
+-                outing('2', routes=(route(), route('r2'))),
++                outing('1', routes=(route(lon=6.5, lat=45.5),)),
++                outing(
++                    '2',
++                    routes=(route('r2', start_lon=6.5, start_lat=45.5), route('r3')),
++                ),
+             ]
+         )
+ 
+     run(db, make_adapter(fetch=fetch))
+     assert source_row(db).status == 'ok'
+-    assert links(db) == {'1': ['r1'], '2': ['r1', 'r2']}
+-
+-
+-def test_normalise_route():
+-    assert normalise.route(' 12 ', '<b>Pic</b>  Nord', url='') == HarvestedRoute(
+-        external_id='12', title='Pic Nord'
+-    )
+-    assert normalise.route(None, 'Pic') is None
+-    assert normalise.route('12', ' ') is None
+-    assert normalise.route('x' * 129, 'Pic') is None
+-    odd = normalise.route('1', 'Pic', elevation_max='9500', lon=0, lat=0)
+-    assert (odd.elevation_max, odd.lon, odd.geom_quality) == (None, None, 'none')
+-    ok = normalise.route(
+-        '1', 'Pic', elevation_max='2500', lon=6.5, lat=45.5, geom_quality='start'
+-    )
+-    assert (ok.elevation_max, ok.lon, ok.lat, ok.geom_quality) == (
+-        2500,
+-        6.5,
+-        45.5,
+-        'start',
++    assert links(db) == {'1': ['r1'], '2': ['r2', 'r3']}
++    rows = routes_of(db)
++    # the area of the summit, else of the start; none without a point
++    assert [rows[i].area_ids for i in ('r1', 'r2', 'r3')] == [
++        [area.document_id]
++    ] * 2 + [[]]
++
++
++@pytest.mark.parametrize(
++    ('args', 'kwargs', 'expected'),
++    [
++        ((' 12 ', '<b>Pic</b>  Nord'), {'url': ''}, ('12', 'Pic Nord', 'none', None)),
++        ((None, 'Pic'), {}, None),
++        (('12', ' '), {}, None),
++        (('x' * 129, 'Pic'), {}, None),
++        (
++            ('1', 'Pic'),
++            {'elevation_max': '9500', 'lon': 0, 'lat': 0},
++            ('1', 'Pic', 'none', None),
++        ),
++        (
++            ('1', 'Pic'),
++            {'elevation_max': '2500', 'lon': 6.5, 'lat': 45.5},
++            ('1', 'Pic', 'summit', 2500),
++        ),
++    ],
++)
++def test_normalise_route(args, kwargs, expected):
++    found = normalise.route(*args, **kwargs)
++    if expected is None:
++        assert found is None
++    else:
++        assert (
++            found.external_id,
++            found.title,
++            found.geom_quality,
++            found.elevation_max,
++        ) == expected
++
++
++def test_fixture_mode_with_the_real_adapters_stores_their_routes(db, monkeypatch):
++    monkeypatch.setattr(job, 'INITIAL_DAYS', 365)
++    names = ('skitour', 'gulliver', 'bivouak', 'gipfelbuch')
++    job.harvest_partner_outings(
++        {**SETTINGS, **only(*names), 'partners.transport': 'fixtures'}, now=NOW
+     )
+-
+-
+-def test_fixture_mode_with_the_real_adapters_stores_their_routes(db, db_connection):
+-    settings = {
+-        **SETTINGS,
+-        **only('skitour', 'gulliver', 'bivouak', 'gipfelbuch'),
+-        'partners.transport': 'fixtures',
++    # (outings linked to a route, routes): the recordings carry few topos
++    assert {n: (len(links(db, n)), len(routes_of(db, n))) for n in names} == {
++        'skitour': (5, 7),
++        'gulliver': (len(links(db, 'gulliver')), len(routes_of(db, 'gulliver'))),
++        'bivouak': (2, 2),
++        'gipfelbuch': (4, 4),
+     }
+-    job.harvest_partner_outings(settings, now=NOW)
+-    counts = {}
+-    for name in ('skitour', 'gulliver', 'bivouak', 'gipfelbuch'):
+-        linked = links(db, name)
+-        outings = db.scalar(
+-            select(func.count())
+-            .select_from(PartnerOuting)
+-            .where(PartnerOuting.source == name)
+-        )
+-        counts[name] = (outings, len(linked), len(routes_of(db, name)))
+-    # skitour: 21 of the 30 outings link a topo, 22 topos (one outing links
+-    # three, one two; two topos are shared)
+-    assert counts['skitour'] == (30, 21, 22)
+-    gulliver_outings, gulliver_linked, gulliver_routes = counts['gulliver']
+-    # every gulliver report has its route, some routes have several reports
+-    assert gulliver_linked == gulliver_outings
+-    assert gulliver_routes < gulliver_outings
+-    # bivouak: the outings whose detail page names a topo
+-    assert counts['bivouak'][1] > 0
+-    assert counts['bivouak'][2] == counts['bivouak'][1]
+-    gipfelbuch_outings, gipfelbuch_linked, gipfelbuch_routes = counts['gipfelbuch']
+-    assert gipfelbuch_linked == gipfelbuch_outings
+-    assert 0 < gipfelbuch_routes <= gipfelbuch_outings
+     assert links(db, 'skitour')['188886'] == ['198', '812', '9136']
+-    topo = routes_of(db, 'skitour')['215']
+-    assert (topo.title, topo.url) == (
+-        'Croix de Chamrousse, par les pistes',
+-        'https://skitour.fr/topos/215',
++    assert routes_of(db, 'skitour')['215'].activities == ['skitouring']
++    # the details phase read the recorded page of one route of each source
++    bivouak = routes_of(db, 'bivouak')['4653']
++    assert (bivouak.details_status, bivouak.elevation_max) == ('ok', 1410)
++    assert routes_of(db, 'gipfelbuch')['4634'].details_status == 'ok'
++
++
++def test_route_details_phase_reads_a_few_pages_and_retries(db):
++    from c2corg_api.jobs.partner_route_details import (
++        details_transport,
++        harvest_route_details,
++        per_run,
++    )
++    from c2corg_api.partners.sources.bivouak import BivouakAdapter
++    from c2corg_api.partners.sources.gipfelbuch import GipfelbuchAdapter
++    from c2corg_api.partners.sources.gulliver import GulliverAdapter
++
++    settings = {'partners.transport': 'http', 'partners.route_details_per_run': '5'}
++    assert per_run(settings, GipfelbuchAdapter) == 5
++    assert per_run(settings, BivouakAdapter) == 2  # the site asks for 10 s
++    assert per_run({'partners.route_details_per_run': '0'}, GipfelbuchAdapter) == 0
++    assert details_transport(GulliverAdapter, settings) is None  # no page to read
++
++    class Pages:
++        rate = type('Rate', (), {'max_requests_per_run': 2})()
++
++        def __init__(self, answers):
++            self.answers, self.urls = answers, []
++
++        def get(self, url):
++            self.urls.append(url)
++            status, body = self.answers.pop(0)
++            return HttpResponse(status, {}, body.encode(), url)
++
++    page = '<div id="map-container-inner" data-lat="46.5" data-lon="8.25"></div>'
++    url = 'https://www.gipfelbuch.ch/routen/{}-x'
++    routes = [
++        route(str(i), 'Summit: Way', url=url.format(i), summit_name='Old')
++        for i in (1, 2, 3)
++    ] + [route('name:summit|1|way', 'No id')]
++    store(db, [outing('1', source='gipfelbuch', routes=tuple(routes))])
++    pages = Pages([(200, page), (404, '')])
++    counts, read = harvest_route_details(db, GipfelbuchAdapter, pages, NOW)
++    # two pages a run, the routes with an id of the site only
++    assert counts == {'ok': 1, 'failed': 0, 'invalid': 1} and len(read) == 1
++    rows = routes_of(db, 'gipfelbuch')
++    assert (rows['1'].details_status, rows['1'].geom_quality) == ('ok', 'summit')
++    assert rows['2'].details_status == 'invalid'
++    assert rows['3'].details_status is None and rows['name:summit|1|way'].url is None
++    # a failing site: tried again later, a block stops the phase
++    for hours, error in ((0, SourceDown('503')), (3, SourceBlocked('403'))):
++        pages = Pages([])
++        pages.get = lambda u, error=error: (_ for _ in ()).throw(error)
++        counts, _ = harvest_route_details(
++            db, GipfelbuchAdapter, pages, NOW + datetime.timedelta(hours=hours)
++        )
++        assert counts['failed'] == 1  # stopped at the first
++    assert routes_of(db, 'gipfelbuch')['3'].details_status == 'failed'
++    later = NOW + datetime.timedelta(hours=10)
++    assert (
++        harvest_route_details(db, GipfelbuchAdapter, Pages([(200, page)]), later)[0][
++            'ok'
++        ]
++        == 1
+     )
+diff --git a/common.ini.in b/common.ini.in
+index b18007ac..7217f63a 100644
+--- a/common.ini.in
++++ b/common.ini.in
+@@ -131,6 +131,9 @@ partners.allow_synthetic = {partners_allow_synthetic}
+ # between two of them (10 at least)
+ partners.tracks_per_run = {partners_tracks_per_run}
+ partners.tracks_interval_seconds = {partners_tracks_interval}
++# the details pages of the partner routes (0: none), and the seconds between two
++partners.route_details_per_run = {partners_route_details_per_run}
++partners.route_details_interval_seconds = {partners_route_details_interval}
+ 
+ # the scheduler checks the links to other sites (c2corg_api.linkcheck)
+ link_checker.enabled = {link_checker_enabled}
+diff --git a/config/env.default b/config/env.default
+index 48c63a3c..7dcf43c9 100644
+--- a/config/env.default
++++ b/config/env.default
+@@ -114,6 +114,10 @@ partners_lookup_retention="30"
+ # first; 0: none. One every partners_tracks_interval seconds (10 at least)
+ partners_tracks_per_run="3"
+ partners_tracks_interval="10"
++# route pages (partner_routes details) read after the tracks, a few a run; 0: none.
++# One every partners_route_details_interval seconds (10 at least)
++partners_route_details_per_run="3"
++partners_route_details_interval="10"
+ # "http" (the real sites) or "fixtures" (the recorded answers, no network)
+ partners_transport="http"
+ # where the fixtures are read from; empty: c2corg_api/tests/partners/fixtures
+-- 
+2.43.0
+

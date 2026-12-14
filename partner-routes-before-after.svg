@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="866" viewBox="0 0 1180 866" font-family="system-ui,Segoe UI,Arial,sans-serif"><defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#456"/></marker></defs><rect width="100%" height="100%" fill="#fff"/><text x="14" y="26" font-size="16" font-weight="700" fill="#123">1. BEFORE (master): partner outings are standalone rows, linked to c2c only by geometry / areas</text>
+<text x="14" y="43" font-size="11.5" fill="#555">one id link: none. A partner outing knows a point (geom, geom_quality) and area ids; nothing says "this is summit/route X of c2c".</text>
+<rect x="20" y="70" width="300" height="96" rx="5" fill="#f4f6f8" stroke="#2d6a4f" stroke-width="1.3"/>
+<rect x="20" y="70" width="300" height="22" rx="5" fill="#2d6a4f"/>
+<text x="28" y="85" fill="#fff" font-weight="700" font-size="12">c2c documents (waypoint | route | outing)</text>
+<text x="28" y="108" font-size="11" fill="#222" font-weight="400" font-family="monospace">document_id  PK</text>
+<text x="28" y="124" font-size="11" fill="#222" font-weight="400" font-family="monospace">type  w / r / o</text>
+<text x="28" y="140" font-size="11" fill="#222" font-weight="400" font-family="monospace">main_waypoint_id (routes)</text>
+<text x="28" y="156" font-size="11" fill="#222" font-weight="400" font-family="monospace">title (locales)</text>
+<rect x="20" y="176" width="300" height="80" rx="5" fill="#f4f6f8" stroke="#2d6a4f" stroke-width="1.3"/>
+<rect x="20" y="176" width="300" height="22" rx="5" fill="#2d6a4f"/>
+<text x="28" y="191" fill="#fff" font-weight="700" font-size="12">associations</text>
+<text x="28" y="214" font-size="11" fill="#222" font-weight="400" font-family="monospace">parent_document_id</text>
+<text x="28" y="230" font-size="11" fill="#222" font-weight="400" font-family="monospace">child_document_id</text>
+<text x="28" y="246" font-size="11" fill="#222" font-weight="400" font-family="monospace">=> outing -> route -> waypoint</text>
+<line x1="170" y1="164" x2="170" y2="176" stroke="#456" stroke-width="1.5" marker-end="url(#a)"/>
+<rect x="430" y="70" width="330" height="144" rx="5" fill="#f4f6f8" stroke="#1d4e89" stroke-width="1.3"/>
+<rect x="430" y="70" width="330" height="22" rx="5" fill="#1d4e89"/>
+<text x="438" y="85" fill="#fff" font-weight="700" font-size="12">partner_outings (1 row / report)</text>
+<text x="438" y="108" font-size="11" fill="#222" font-weight="400" font-family="monospace">id PK, source, external_id</text>
+<text x="438" y="124" font-size="11" fill="#222" font-weight="400" font-family="monospace">title, url, date, author, lang</text>
+<text x="438" y="140" font-size="11" fill="#222" font-weight="400" font-family="monospace">activities, orientations, ski_rating</text>
+<text x="438" y="156" font-size="11" fill="#222" font-weight="400" font-family="monospace">height_diff_up, elevation_max</text>
+<text x="438" y="172" font-size="11" fill="#222" font-weight="400" font-family="monospace">summit_name, region (hints)</text>
+<text x="438" y="188" font-size="11" fill="#222" font-weight="400" font-family="monospace">geom, geom_quality, area_ids</text>
+<text x="438" y="204" font-size="11" fill="#222" font-weight="400" font-family="monospace">gpx_url, texts (stored, not served)</text>
+<rect x="850" y="70" width="300" height="64" rx="5" fill="#f4f6f8" stroke="#1d4e89" stroke-width="1.3"/>
+<rect x="850" y="70" width="300" height="22" rx="5" fill="#1d4e89"/>
+<text x="858" y="85" fill="#fff" font-weight="700" font-size="12">partner_tracks</text>
+<text x="858" y="108" font-size="11" fill="#222" font-weight="400" font-family="monospace">outing_id FK -> partner_outings</text>
+<text x="858" y="124" font-size="11" fill="#222" font-weight="400" font-family="monospace">track geometry, status</text>
+<rect x="850" y="130" width="300" height="48" rx="5" fill="#f4f6f8" stroke="#1d4e89" stroke-width="1.3"/>
+<rect x="850" y="130" width="300" height="22" rx="5" fill="#1d4e89"/>
+<text x="858" y="145" fill="#fff" font-weight="700" font-size="12">partner_lookups / partner_sources</text>
+<text x="858" y="168" font-size="11" fill="#222" font-weight="400" font-family="monospace">cache of site lookups; health</text>
+<line x1="760" y1="98" x2="850" y2="98" stroke="#456" stroke-width="1.5" marker-end="url(#a)"/>
+<line x1="430" y1="172" x2="325" y2="110" stroke="#a33" stroke-width="1.5" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<text x="335" y="150" font-size="10.5" fill="#a33" font-style="italic">geom / area_ids only</text>
+<text x="430" y="236" font-size="11" fill="#a33" font-weight="700">no waypoint_id / route_id</text>
+<text x="14" y="290" font-size="16" font-weight="700" fill="#123">2. AFTER (this PR): +3 tables, +3 jobs</text>
+<text x="14" y="307" font-size="11.5" fill="#555">partner_routes is a catalogue of the partners' routes; partner_route_documents matches them to c2c summit / route / access.</text>
+<rect x="20" y="334" width="300" height="64" rx="5" fill="#f4f6f8" stroke="#2d6a4f" stroke-width="1.3"/>
+<rect x="20" y="334" width="300" height="22" rx="5" fill="#2d6a4f"/>
+<text x="28" y="349" fill="#fff" font-weight="700" font-size="12">c2c documents</text>
+<text x="28" y="372" font-size="11" fill="#222" font-weight="400" font-family="monospace">document_id  PK</text>
+<text x="28" y="388" font-size="11" fill="#222" font-weight="400" font-family="monospace">waypoint | route | outing</text>
+<rect x="20" y="410" width="300" height="48" rx="5" fill="#f4f6f8" stroke="#2d6a4f" stroke-width="1.3"/>
+<rect x="20" y="410" width="300" height="22" rx="5" fill="#2d6a4f"/>
+<text x="28" y="425" fill="#fff" font-weight="700" font-size="12">associations</text>
+<text x="28" y="448" font-size="11" fill="#222" font-weight="400" font-family="monospace">outing -> route -> waypoint</text>
+<rect x="430" y="334" width="330" height="80" rx="5" fill="#f4f6f8" stroke="#1d4e89" stroke-width="1.3"/>
+<rect x="430" y="334" width="330" height="22" rx="5" fill="#1d4e89"/>
+<text x="438" y="349" fill="#fff" font-weight="700" font-size="12">partner_outings (unchanged)</text>
+<text x="438" y="372" font-size="11" fill="#222" font-weight="400" font-family="monospace">id PK, source, external_id</text>
+<text x="438" y="388" font-size="11" fill="#222" font-weight="400" font-family="monospace">title, geom, area_ids, summit_name,</text>
+<text x="438" y="404" font-size="11" fill="#222" font-weight="400" font-family="monospace">orientations, ski_rating, ...</text>
+<rect x="430" y="430" width="330" height="80" rx="5" fill="#f4f6f8" stroke="#c2410c" stroke-width="1.3"/>
+<rect x="430" y="430" width="330" height="22" rx="5" fill="#c2410c"/>
+<text x="438" y="445" fill="#fff" font-weight="700" font-size="12">partner_outing_routes  (NEW)</text>
+<text x="438" y="468" font-size="11" fill="#222" font-weight="400" font-family="monospace">outing_id FK  PK</text>
+<text x="438" y="484" font-size="11" fill="#222" font-weight="400" font-family="monospace">route_id FK  PK</text>
+<text x="438" y="500" font-size="11" fill="#222" font-weight="400" font-family="monospace">position</text>
+<rect x="850" y="334" width="310" height="144" rx="5" fill="#f4f6f8" stroke="#c2410c" stroke-width="1.3"/>
+<rect x="850" y="334" width="310" height="22" rx="5" fill="#c2410c"/>
+<text x="858" y="349" fill="#fff" font-weight="700" font-size="12">partner_routes  (NEW)</text>
+<text x="858" y="372" font-size="11" fill="#222" font-weight="400" font-family="monospace">id PK; source+external_id UNIQUE</text>
+<text x="858" y="388" font-size="11" fill="#222" font-weight="400" font-family="monospace">title, lang, url, summit_name</text>
+<text x="858" y="404" font-size="11" fill="#222" font-weight="400" font-family="monospace">elevation_max, activities</text>
+<text x="858" y="420" font-size="11" fill="#222" font-weight="400" font-family="monospace">geom (summit), start_geom</text>
+<text x="858" y="436" font-size="11" fill="#222" font-weight="400" font-family="monospace">area_ids (GIN), geom (GiST)</text>
+<text x="858" y="452" font-size="11" fill="#222" font-weight="400" font-family="monospace">details_status/attempts/fetched_at</text>
+<text x="858" y="468" font-size="11" fill="#222" font-weight="400" font-family="monospace">first_seen_at, fetched_at</text>
+<rect x="850" y="480" width="310" height="112" rx="5" fill="#f4f6f8" stroke="#c2410c" stroke-width="1.3"/>
+<rect x="850" y="480" width="310" height="22" rx="5" fill="#c2410c"/>
+<text x="858" y="495" fill="#fff" font-weight="700" font-size="12">partner_route_documents  (NEW)</text>
+<text x="858" y="518" font-size="11" fill="#222" font-weight="400" font-family="monospace">route_id FK  PK</text>
+<text x="858" y="534" font-size="11" fill="#222" font-weight="400" font-family="monospace">role  route | summit | access  PK</text>
+<text x="858" y="550" font-size="11" fill="#222" font-weight="400" font-family="monospace">document_id FK  PK</text>
+<text x="858" y="566" font-size="11" fill="#222" font-weight="400" font-family="monospace">method  manual|name|geom|name_geom</text>
+<text x="858" y="582" font-size="11" fill="#222" font-weight="400" font-family="monospace">score, matched_at</text>
+<line x1="595" y1="430" x2="595" y2="402" stroke="#456" stroke-width="1.5" marker-end="url(#a)"/>
+<line x1="760" y1="465" x2="850" y2="410" stroke="#c2410c" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="790" y="450" font-size="10.5" fill="#c2410c" font-style="italic">route_id</text>
+<line x1="1005" y1="480" x2="1005" y2="458" stroke="#456" stroke-width="1.5" marker-end="url(#a)"/>
+<line x1="850" y1="512" x2="325" y2="360" stroke="#c2410c" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="560" y="558" font-size="10.5" fill="#c2410c" font-style="italic">document_id (summit/route/access)</text>
+<text x="20" y="490" font-size="11" fill="#c2410c" font-weight="700">NEW jobs: partner_routes upsert (in harvest) |</text>
+<text x="20" y="505" font-size="11" fill="#c2410c" font-weight="700">partner_route_details (extra crawl of partner pages, 3 / run) |</text>
+<text x="20" y="520" font-size="11" fill="#c2410c" font-weight="700">partner_route_matching (name + geom rules, ~260 LoC)</text>
+<text x="20" y="538" font-size="11" fill="#555">+ GET /partner-routes, filters r= / w=, routes[] on items; ~1.9k LoC + ~0.9k tests</text>
+<text x="14" y="620" font-size="16" font-weight="700" fill="#123">3. ALTERNATIVE: 4 nullable columns on partner_outings, no new table</text>
+<text x="14" y="637" font-size="11.5" fill="#555">route_ref comes from the listing (skitour topos[].id, gulliver comment_post_ID, bivouak topo link); waypoint_id is set where resolve_locations already finds the summit.</text>
+<rect x="20" y="664" width="300" height="64" rx="5" fill="#f4f6f8" stroke="#2d6a4f" stroke-width="1.3"/>
+<rect x="20" y="664" width="300" height="22" rx="5" fill="#2d6a4f"/>
+<text x="28" y="679" fill="#fff" font-weight="700" font-size="12">c2c documents</text>
+<text x="28" y="702" font-size="11" fill="#222" font-weight="400" font-family="monospace">document_id  PK</text>
+<text x="28" y="718" font-size="11" fill="#222" font-weight="400" font-family="monospace">waypoint | route | outing</text>
+<rect x="20" y="740" width="300" height="48" rx="5" fill="#f4f6f8" stroke="#2d6a4f" stroke-width="1.3"/>
+<rect x="20" y="740" width="300" height="22" rx="5" fill="#2d6a4f"/>
+<text x="28" y="755" fill="#fff" font-weight="700" font-size="12">associations</text>
+<text x="28" y="778" font-size="11" fill="#222" font-weight="400" font-family="monospace">outing -> route -> waypoint</text>
+<rect x="430" y="664" width="420" height="144" rx="5" fill="#f4f6f8" stroke="#6d28d9" stroke-width="1.3"/>
+<rect x="430" y="664" width="420" height="22" rx="5" fill="#6d28d9"/>
+<text x="438" y="679" fill="#fff" font-weight="700" font-size="12">partner_outings (+4 columns)</text>
+<text x="438" y="702" font-size="11" fill="#222" font-weight="400" font-family="monospace">id PK, source, external_id, title, geom, area_ids,</text>
+<text x="438" y="718" font-size="11" fill="#222" font-weight="400" font-family="monospace">summit_name, elevation_max, orientations, ski_rating,</text>
+<text x="438" y="734" font-size="11" fill="#222" font-weight="400" font-family="monospace">height_diff_up, ... (all as today)</text>
+<text x="438" y="750" font-size="11" fill="#b00" font-weight="700" font-family="monospace">route_ref   TEXT   partner's route id (or name key)</text>
+<text x="438" y="766" font-size="11" fill="#b00" font-weight="700" font-family="monospace">route_title / route_url   TEXT</text>
+<text x="438" y="782" font-size="11" fill="#b00" font-weight="700" font-family="monospace">waypoint_id FK documents   (matched summit, nullable)</text>
+<text x="438" y="798" font-size="11" fill="#b00" font-weight="700" font-family="monospace">start_geom  POINT  (optional, where given)</text>
+<line x1="430" y1="750" x2="325" y2="690" stroke="#6d28d9" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="345" y="736" font-size="10.5" fill="#6d28d9" font-style="italic">waypoint_id</text>
+<rect x="900" y="664" width="260" height="128" rx="5" fill="#f4f6f8" stroke="#6d28d9" stroke-width="1.3"/>
+<rect x="900" y="664" width="260" height="22" rx="5" fill="#6d28d9"/>
+<text x="908" y="679" fill="#fff" font-weight="700" font-size="12">UI query (no table)</text>
+<text x="908" y="702" font-size="11" fill="#222" font-weight="400" font-family="monospace">SELECT source, route_ref,</text>
+<text x="908" y="718" font-size="11" fill="#222" font-weight="400" font-family="monospace">  max(route_title), count(*),</text>
+<text x="908" y="734" font-size="11" fill="#222" font-weight="400" font-family="monospace">  mode(orientations), max(date)</text>
+<text x="908" y="750" font-size="11" fill="#222" font-weight="400" font-family="monospace">FROM partner_outings</text>
+<text x="908" y="766" font-size="11" fill="#222" font-weight="400" font-family="monospace">WHERE waypoint_id = :w</text>
+<text x="908" y="782" font-size="11" fill="#222" font-weight="400" font-family="monospace">GROUP BY source, route_ref</text>
+<line x1="850" y1="710" x2="900" y2="710" stroke="#456" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="20" y="826" font-size="11" fill="#6d28d9" font-weight="700">Reuses the harvest + resolve_locations; no extra crawl, no matcher job, no second API resource.</text>
+<text x="20" y="842" font-size="11" fill="#555">Lost: route-level summit point for gipfelbuch/bivouak, c2c-route dedupe (do it at read time on the small waypoint set), "all partner routes" list.</text></svg>

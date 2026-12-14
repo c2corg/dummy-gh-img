@@ -1,0 +1,3606 @@
+From b771c1ef1188b1ab8e4d14108e5d6fa7bb12fc81 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 23:35:19 +0000
+Subject: [PATCH] feat(partners): keep the routes on the outing, drop the route
+ tables
+
+A partner route is no entity: each outing keeps the routes it names in
+partner_outings.routes (JSONB, [{id, title}] plus a url only where the adapter
+cannot build the page of a route from its id). The API builds the url
+(adapter route_url), the items keep routes [{id, source, url, title}].
+
+NULL is an outing whose routes were not read (the upsert keeps the stored
+ones), [] one that names none. partner_routes, partner_outing_routes and
+partner_route_documents, their jobs (listing, details, c2c matching), the
+GET /partner-routes endpoint, the r= filter and their settings are removed.
+The docs give the promotion path to a partner_routes built from the outings.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Ct7g9T1Mq3J95nvRTb4jSu
+---
+ ...c7e1b9d5f2_partner_outing_routes_column.py |  56 ++++
+ c2corg_api/jobs/harvest_partner_outings.py    |  73 ++---
+ c2corg_api/jobs/partner_locations.py          |   3 +-
+ c2corg_api/jobs/partner_route_details.py      | 177 ----------
+ c2corg_api/jobs/partner_route_matching.py     | 257 ---------------
+ c2corg_api/jobs/partner_routes.py             | 171 ----------
+ c2corg_api/models/partner_outing.py           | 176 +---------
+ c2corg_api/partners/model.py                  |  41 ++-
+ c2corg_api/partners/normalise.py              |  36 +--
+ c2corg_api/partners/sources/bivouak.py        |  46 +--
+ c2corg_api/partners/sources/gipfelbuch.py     |  47 +--
+ c2corg_api/partners/sources/gulliver.py       |  18 +-
+ c2corg_api/partners/sources/skitour.py        |  30 +-
+ c2corg_api/tests/contract/routes.txt          |   1 -
+ .../snapshots/partner_outings_listing.json    |   3 -
+ .../partner_outings_listing_filtered.json     |   3 -
+ .../snapshots/partner_routes_listing.json     |  51 ---
+ .../tests/contract/test_partner_outings.py    |  48 +--
+ .../jobs/test_harvest_partner_outings.py      |  73 ++++-
+ .../tests/jobs/test_partner_route_matching.py | 144 ---------
+ c2corg_api/tests/jobs/test_partner_routes.py  | 302 ------------------
+ .../bivouak_route_details/manifest.json       |  14 -
+ .../topo_4653_mont_revard.html                |  22 --
+ .../gipfelbuch_route_details/4634.html        |   8 -
+ .../gipfelbuch_route_details/manifest.json    |  14 -
+ c2corg_api/tests/partners/test_bivouak.py     |  42 +--
+ c2corg_api/tests/partners/test_gipfelbuch.py  |  48 ++-
+ c2corg_api/tests/partners/test_gulliver.py    |  23 +-
+ c2corg_api/tests/partners/test_skitour.py     |  27 +-
+ .../tests/views/test_partner_outings.py       | 197 ++++--------
+ c2corg_api/views/partner_outings.py           | 260 ++-------------
+ c2corg_api/web/openapi.py                     |  70 +---
+ c2corg_api/web/partner_outings.py             |  66 +---
+ common.ini.in                                 |   3 -
+ config/env.default                            |   4 -
+ docs/partner-outings.md                       |  87 +++--
+ 36 files changed, 437 insertions(+), 2204 deletions(-)
+ create mode 100644 alembic_migration/versions/a3c7e1b9d5f2_partner_outing_routes_column.py
+ delete mode 100644 c2corg_api/jobs/partner_route_details.py
+ delete mode 100644 c2corg_api/jobs/partner_route_matching.py
+ delete mode 100644 c2corg_api/jobs/partner_routes.py
+ delete mode 100644 c2corg_api/tests/contract/snapshots/partner_routes_listing.json
+ delete mode 100644 c2corg_api/tests/jobs/test_partner_route_matching.py
+ delete mode 100644 c2corg_api/tests/jobs/test_partner_routes.py
+ delete mode 100644 c2corg_api/tests/partners/fixtures/bivouak_route_details/manifest.json
+ delete mode 100644 c2corg_api/tests/partners/fixtures/bivouak_route_details/topo_4653_mont_revard.html
+ delete mode 100644 c2corg_api/tests/partners/fixtures/gipfelbuch_route_details/4634.html
+ delete mode 100644 c2corg_api/tests/partners/fixtures/gipfelbuch_route_details/manifest.json
+
+diff --git a/alembic_migration/versions/a3c7e1b9d5f2_partner_outing_routes_column.py b/alembic_migration/versions/a3c7e1b9d5f2_partner_outing_routes_column.py
+new file mode 100644
+index 00000000..381af905
+--- /dev/null
++++ b/alembic_migration/versions/a3c7e1b9d5f2_partner_outing_routes_column.py
+@@ -0,0 +1,56 @@
++"""Partner outings: the routes live on the outing.
++
++The route data of a partner outing is a small list on the outing itself
++(`partner_outings.routes`, JSONB), not a table of routes with their links:
++the same few values repeated on the outings of a route cost nothing, and the
++site of the route can later be asked for more with a `partner_routes` built
++from them. The tables of the previous revisions (`partner_routes`,
++`partner_outing_routes`, `partner_route_documents`, never released) are
++dropped; the downgrade recreates them empty.
++
++Revision ID: a3c7e1b9d5f2
++Revises: e5b1d4a8c7f3
++Create Date: 2026-12-08 18:00:00.000000
++
++"""
++
++import importlib.util
++from pathlib import Path
++
++import sqlalchemy as sa
++from alembic import op
++from sqlalchemy.dialects import postgresql
++
++# revision identifiers, used by Alembic.
++revision = 'a3c7e1b9d5f2'
++down_revision = 'e5b1d4a8c7f3'
++branch_labels = None
++depends_on = None
++
++
++def _revision(filename):
++    """Load a previous migration, to recreate its tables on the way down."""
++    path = Path(__file__).with_name(filename)
++    spec = importlib.util.spec_from_file_location(path.stem, path)
++    module = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(module)
++    return module
++
++
++def upgrade():
++    # NULL: not known (not read); '[]': read, none; else
++    # [{"id": "<route id on the site>", "title": "...", "url": "..."}], main first
++    op.add_column(
++        'partner_outings',
++        sa.Column('routes', postgresql.JSONB),
++        schema='guidebook',
++    )
++    op.drop_table('partner_route_documents', schema='guidebook')
++    op.drop_table('partner_outing_routes', schema='guidebook')
++    op.drop_table('partner_routes', schema='guidebook')
++
++
++def downgrade():
++    _revision('d7a3c9e1f5b2_partner_routes.py').upgrade()
++    _revision('e5b1d4a8c7f3_partner_route_documents.py').upgrade()
++    op.drop_column('partner_outings', 'routes', schema='guidebook')
+diff --git a/c2corg_api/jobs/harvest_partner_outings.py b/c2corg_api/jobs/harvest_partner_outings.py
+index d9247fbf..d8cba94d 100644
+--- a/c2corg_api/jobs/harvest_partner_outings.py
++++ b/c2corg_api/jobs/harvest_partner_outings.py
+@@ -30,12 +30,6 @@ from sqlalchemy.orm import Session
+ from c2corg_api.harvest.harvester import Harvester, Payload, Stored
+ from c2corg_api.harvest.policy import Policy
+ from c2corg_api.jobs.partner_locations import resolve_locations
+-from c2corg_api.jobs.partner_route_details import (
+-    details_transport,
+-    harvest_route_details,
+-)
+-from c2corg_api.jobs.partner_route_matching import match_routes
+-from c2corg_api.jobs.partner_routes import upsert_routes
+ from c2corg_api.jobs.partner_tracks import harvest_tracks, track_transport
+ from c2corg_api.models import DBSession, schema
+ from c2corg_api.models.partner_outing import (
+@@ -170,6 +164,23 @@ class DbLookupCache:
+         )
+ 
+ 
++def _route_entries(outing):
++    """Return the `routes` JSON of an outing: `{id, title}`, + `url` if not buildable.
++
++    The page of a route is built from its id by the adapter (`route_url`, also
++    called by the API): only a source that cannot (gulliver.it, a gipfelbuch
++    route keyed by its names) has the link stored with the entry.
++    """
++    build = getattr(REGISTRY.get(outing.source), 'route_url', lambda _id: None)
++    entries = []
++    for route in outing.routes:
++        entry = {'id': route.external_id, 'title': route.title}
++        if route.url and build(route.external_id) is None:
++            entry['url'] = route.url
++        entries.append(entry)
++    return entries
++
++
+ def _outing_values(outing, now, area_ids=None):
+     if outing.lon is not None and outing.lat is not None:
+         geom = func.ST_Transform(
+@@ -200,6 +211,9 @@ def _outing_values(outing, now, area_ids=None):
+         'snow': dict(outing.snow) if outing.snow else None,
+         'gpx_url': outing.gpx_url,
+         'texts': dict(outing.texts) if outing.texts else None,
++        # None (not read this run) is SQL NULL (not the JSON null a None would
++        # be), and the upsert keeps the stored routes
++        'routes': null() if outing.routes is None else _route_entries(outing),
+         'geom': geom,
+         'geom_quality': outing.geom_quality,
+         # recomputed by assign_areas from the point, unless given (the outings
+@@ -234,6 +248,11 @@ def upsert_outings(session, outings, now, area_ids=None):
+             for column in PartnerOuting.__table__.columns
+             if column.name not in keep
+         }
++        # an outing that did not read its routes this run keeps the stored ones
++        # (`[]`, read and none, does overwrite)
++        update['routes'] = func.coalesce(
++            statement.excluded.routes, PartnerOuting.__table__.c.routes
++        )
+         statement = statement.on_conflict_do_update(
+             constraint='uq_partner_outings_source_external_id', set_=update
+         ).returning(PartnerOuting.id)
+@@ -241,22 +260,18 @@ def upsert_outings(session, outings, now, area_ids=None):
+     return ids
+ 
+ 
+-def assign_areas(session, ids=None, table='partner_outings'):
++def assign_areas(session, ids=None):
+     """Set `area_ids` to the areas containing the point of the outings.
+ 
+     All the outings when `ids` is None. Redirected areas are ignored. The
+     outings placed at the centroid of their region keep the areas of the
+-    region (`partner_locations`): the centroid is not where they are. With
+-    `table='partner_routes'`, the same for the routes, by their summit point
+-    (their start point when they have no summit). Does not commit.
++    region (`partner_locations`): the centroid is not where they are. Does not
++    commit.
+     """
+-    if table == 'partner_routes':
+-        point, where = 'COALESCE(p.geom, p.start_geom)', 'TRUE'
+-    else:
+-        point, where = 'p.geom', "p.geom_quality <> 'area_centroid'"
++    point, where = 'p.geom', "p.geom_quality <> 'area_centroid'"
+     # ST_Intersects: the predicate of area_association.update_areas_for_document
+     sql = f"""
+-        UPDATE {schema}.{table} p SET area_ids = COALESCE((
++        UPDATE {schema}.partner_outings p SET area_ids = COALESCE((
+             SELECT array_agg(g.document_id ORDER BY g.document_id)
+             FROM {schema}.documents_geometries g
+             JOIN {schema}.areas a ON a.document_id = g.document_id
+@@ -517,10 +532,7 @@ def _store(session, result, shift, now, settings, skipped, lookups):
+     if located:
+         log.info('Partner outings located from their hints: %s', dict(located))
+     ids = upsert_outings(session, kept, now, area_ids)
+-    route_ids = upsert_routes(session, kept, now)
+     assign_areas(session, ids)
+-    assign_areas(session, route_ids, 'partner_routes')
+-    match_routes(session, route_ids)
+     return len(ids)
+ 
+ 
+@@ -602,9 +614,6 @@ class PartnerHarvester(Harvester):
+                 tracks = self._tracks(session, now)
+                 if tracks is not None:
+                     summary['tracks'] = tracks
+-                details = self._route_details(session, now)
+-                if details is not None:
+-                    summary['route_details'] = details
+         if status in FAILURE_STATUSES:
+             raise PartnerRunFailed(f'{status}: {summary["status_detail"]}')
+         return Payload(json.dumps(summary, sort_keys=True).encode(), 'application/json')
+@@ -626,28 +635,6 @@ class PartnerHarvester(Harvester):
+             session.rollback()
+             return None
+ 
+-    def _route_details(self, session, now):
+-        """Run the third phase: a few route pages (partner_routes). Never raises."""
+-        try:
+-            directory = self.settings.get('partners.fixtures_dir') or (
+-                DEFAULT_FIXTURES_DIR
+-            )
+-            transport = details_transport(self.adapter_cls, self.settings, directory)
+-            if transport is None:
+-                return None
+-            counts, read = harvest_route_details(
+-                session, self.adapter_cls, transport, now
+-            )
+-            if read:
+-                assign_areas(session, read, 'partner_routes')
+-                match_routes(session, read)
+-                session.commit()
+-            return counts
+-        except Exception:
+-            log.exception('Partner route details %s failed', self.adapter_cls.name)
+-            session.rollback()
+-            return None
+-
+     def store(self, session, source, payload):
+         # stored by fetch; a run that wrote outings is a publication
+         summary = json.loads(payload.content)
+diff --git a/c2corg_api/jobs/partner_locations.py b/c2corg_api/jobs/partner_locations.py
+index 627769c5..48854eab 100644
+--- a/c2corg_api/jobs/partner_locations.py
++++ b/c2corg_api/jobs/partner_locations.py
+@@ -175,8 +175,7 @@ def matches(hint, candidates):
+     """Return the waypoints (rows of `_candidates`) a hint can be.
+ 
+     Same folded name, the altitude within the tolerance when the hint has one,
+-    the country of the hint when it has one. Also used to match the partner
+-    routes (`partner_route_matching`).
++    the country of the hint when it has one.
+     """
+ 
+     def keep(row):
+diff --git a/c2corg_api/jobs/partner_route_details.py b/c2corg_api/jobs/partner_route_details.py
+deleted file mode 100644
+index 6f4ca13f..00000000
+--- a/c2corg_api/jobs/partner_route_details.py
++++ /dev/null
+@@ -1,177 +0,0 @@
+-"""The details of the partner routes: a slow phase of a harvest run.
+-
+-What a listing gives of a route (id, name, sometimes a point) is not enough to
+-filter and match it. After the outings and their routes are stored, a few routes
+-of a source get their own page read, as the GPX tracks (`partner_tracks`): at
+-most `partners.route_details_per_run` pages (3 by default, 0 turns the phase
+-off; the adapter can lower it: `ROUTE_DETAILS_PER_RUN`), one every
+-`partners.route_details_interval_seconds` (10 s at least), with a transport and
+-a request budget of their own, so a slow page never makes the source `down`.
+-
+-The routes never read come first, the ones with the newest outing first, then
+-the `failed` ones, tried again after 1, 2, 4... hours, at most MAX_ATTEMPTS
+-times. A page that is not usable (404, nothing read) is `invalid`. A block (403,
+-challenge) stops the phase for this run.
+-
+-An adapter with a page for its routes has `route_details_url(external_id, url)`
+-(None: no page for this route) and `parse_route_details(markup)` (a dict of
+-`lon`, `lat` (the summit), `elevation_max`, `summit_name`; None when nothing is
+-read). What is read overwrites what the listing gave, never with a missing
+-value. gulliver.it has no phase: its route lookup is read with its outings.
+-Older routes are filled by more runs, or a bigger budget.
+-"""
+-
+-import logging
+-from pathlib import Path
+-
+-from sqlalchemy import text
+-
+-from c2corg_api.jobs.partner_tracks import MIN_INTERVAL_S, TIMEOUT_S
+-from c2corg_api.models import schema
+-from c2corg_api.partners.adapter import SourceBlocked, SourceDown
+-from c2corg_api.partners.model import RateLimit
+-from c2corg_api.partners.transport import FixtureTransport, HttpTransport
+-
+-log = logging.getLogger(__name__)
+-
+-DEFAULT_PER_RUN = 3
+-MAX_ATTEMPTS = 4
+-MAX_BYTES = 2_000_000
+-# the fixtures of a source: `<fixtures>/<source>_route_details/`
+-FIXTURES_SUFFIX = '_route_details'
+-
+-
+-def _setting(settings, name, default, cast):
+-    value = str(settings.get(f'partners.route_details_{name}', '') or '').strip()
+-    return cast(value) if value else default
+-
+-
+-def per_run(settings, adapter_cls):
+-    """Return the pages a run reads: the setting, at most the adapter's own."""
+-    wanted = max(_setting(settings, 'per_run', DEFAULT_PER_RUN, int), 0)
+-    return min(wanted, getattr(adapter_cls, 'ROUTE_DETAILS_PER_RUN', wanted))
+-
+-
+-def details_transport(adapter_cls, settings, fixtures_dir=None):
+-    """Return the transport of the phase, or None (no phase for this source)."""
+-    count = per_run(settings, adapter_cls)
+-    if count == 0 or not hasattr(adapter_cls, 'parse_route_details'):
+-        return None
+-    interval = max(
+-        _setting(settings, 'interval_seconds', MIN_INTERVAL_S, float), MIN_INTERVAL_S
+-    )
+-    rate = RateLimit(interval, count, TIMEOUT_S)
+-    if str(settings.get('partners.transport') or 'http').strip().lower() == 'http':
+-        return HttpTransport(rate, max_bytes=MAX_BYTES)
+-    name = adapter_cls.name + FIXTURES_SUFFIX
+-    if fixtures_dir is None or not (Path(fixtures_dir) / name).is_dir():
+-        return None
+-    return FixtureTransport(Path(fixtures_dir), name, rate=rate)
+-
+-
+-def _due(session, source, now, limit):
+-    """Return `(id, external_id, url)` of the routes to read, new ones first."""
+-    rows = session.execute(
+-        text(
+-            f"""
+-            SELECT r.id, r.external_id, r.url,
+-                   (SELECT max(o.date) FROM {schema}.partner_outing_routes l
+-                    JOIN {schema}.partner_outings o ON o.id = l.outing_id
+-                    WHERE l.route_id = r.id) AS last_date
+-            FROM {schema}.partner_routes r
+-            WHERE r.source = :source AND r.url IS NOT NULL
+-              AND (r.details_status IS NULL
+-                   OR (r.details_status = 'failed'
+-                       AND r.details_attempts < :max_attempts
+-                       AND r.details_fetched_at < :now - make_interval(
+-                           hours => power(2, r.details_attempts - 1)::int)))
+-            ORDER BY (r.details_status IS NULL) DESC, last_date DESC NULLS LAST, r.id
+-            LIMIT :limit"""  # nosec B608 (constant SQL, values bound)
+-        ),
+-        {'source': source, 'now': now, 'max_attempts': MAX_ATTEMPTS, 'limit': limit},
+-    )
+-    return [(row.id, row.external_id, row.url) for row in rows]
+-
+-
+-def _mark(session, route_id, status, now, attempts=1):
+-    session.execute(
+-        text(
+-            f"""
+-            UPDATE {schema}.partner_routes
+-            SET details_status = :status, details_fetched_at = :now,
+-                details_attempts = details_attempts + :attempts
+-            WHERE id = :id"""  # nosec B608 (constant SQL, values bound)
+-        ),
+-        {'status': status, 'now': now, 'id': route_id, 'attempts': attempts},
+-    )
+-
+-
+-def _store(session, route_id, values, now):
+-    """Overwrite the route with what was read, never with a missing value."""
+-    session.execute(
+-        text(
+-            f"""
+-            UPDATE {schema}.partner_routes SET
+-                elevation_max = COALESCE(:elevation_max, elevation_max),
+-                summit_name = COALESCE(:summit_name, summit_name),
+-                geom_quality = CASE WHEN CAST(:lon AS float) IS NULL
+-                                    THEN geom_quality ELSE 'summit' END,
+-                geom = COALESCE(
+-                    ST_Transform(ST_SetSRID(ST_MakePoint(:lon, :lat), 4326), 3857),
+-                    geom)
+-            WHERE id = :id"""  # nosec B608 (constant SQL, values bound)
+-        ),
+-        {
+-            'id': route_id,
+-            'elevation_max': values.get('elevation_max'),
+-            'summit_name': values.get('summit_name'),
+-            'lon': values.get('lon'),
+-            'lat': values.get('lat'),
+-        },
+-    )
+-    _mark(session, route_id, 'ok', now, attempts=0)
+-
+-
+-def harvest_route_details(session, adapter_cls, transport, now):
+-    """Read the due route pages of a source; return `(counts, route ids read)`.
+-
+-    Commits each page on its own. Never raises for a page; a block stops the
+-    phase. The caller refreshes the areas and matches of the routes read.
+-    """
+-    counts = {'ok': 0, 'failed': 0, 'invalid': 0}
+-    read = []
+-    source = adapter_cls.name
+-    due = _due(session, source, now, transport.rate.max_requests_per_run)
+-    for route_id, external_id, url in due:
+-        page = adapter_cls.route_details_url(external_id, url)
+-        if page is None:
+-            continue
+-        stop = False
+-        try:
+-            response = transport.get(page)
+-        except SourceBlocked as e:
+-            _mark(session, route_id, 'failed', now)
+-            counts['failed'] += 1
+-            log.warning('Partner route details %s: blocked, stopped: %s', source, e)
+-            stop = True
+-        except SourceDown as e:
+-            _mark(session, route_id, 'failed', now)
+-            counts['failed'] += 1
+-            stop = 'budget' in str(e)
+-        else:
+-            values = None
+-            if response.status == 200:
+-                values = adapter_cls.parse_route_details(response.text('utf-8'))
+-            if values:
+-                _store(session, route_id, values, now)
+-                counts['ok'] += 1
+-                read.append(route_id)
+-            else:
+-                _mark(session, route_id, 'invalid', now)
+-                counts['invalid'] += 1
+-        session.commit()
+-        if stop:
+-            break
+-    if due:
+-        log.info('Partner route details %s: %s', source, counts)
+-    return counts, read
+diff --git a/c2corg_api/jobs/partner_route_matching.py b/c2corg_api/jobs/partner_route_matching.py
+deleted file mode 100644
+index 3a628542..00000000
+--- a/c2corg_api/jobs/partner_route_matching.py
++++ /dev/null
+@@ -1,257 +0,0 @@
+-"""Match the partner routes to the c2c documents (`partner_route_documents`).
+-
+-Cheap and explainable rules, run after the routes of a harvest are upserted
+-(`match_routes(session, ids)`), and once for all of them to backfill
+-(`python -m c2corg_api.jobs.partner_route_matching <config_uri>`):
+-
+-- `summit`: the c2c summit waypoint of the same folded name, with the altitude
+-  within the tolerance when the route has one (`partner_locations.matches`),
+-  within `SUMMIT_DISTANCE` of the summit point of the route when it has one
+-  (method `name_geom`, score = distance in metres), else the name alone, when
+-  exactly one waypoint has it (`name`).
+-- `access`: the c2c waypoints of type `access` (parking) within `ACCESS_DISTANCE`
+-  of the start point of the route, the two nearest (`geom`, score = distance).
+-- `route`: among the c2c routes of the matched summit (main waypoint or
+-  association) sharing an activity, the one whose title (with its prefix, the
+-  summit) is the most like the title of the partner route (Jaccard of the folded
+-  words, at least `MIN_SIMILARITY`); none when two are within `AMBIGUITY` of one
+-  another (`name`, score = similarity).
+-
+-The non-manual matches of the routes are replaced by the new ones; a `manual`
+-match is never replaced nor deleted.
+-"""
+-
+-import logging
+-import math
+-import sys
+-from collections import Counter, defaultdict
+-
+-from sqlalchemy import delete, engine_from_config, text
+-from sqlalchemy.dialects.postgresql import insert
+-
+-from c2corg_api.jobs.partner_locations import _candidates, _Hint, matches
+-from c2corg_api.models import DBSession, schema
+-from c2corg_api.models.partner_outing import PartnerRouteDocument
+-from c2corg_api.partners import places
+-
+-log = logging.getLogger(__name__)
+-
+-SUMMIT_DISTANCE = 500  # metres
+-ACCESS_DISTANCE = 300  # metres
+-MAX_ACCESS = 2
+-MIN_SIMILARITY = 0.5
+-AMBIGUITY = 0.1
+-
+-ROUTES_SQL = f"""
+-    SELECT id, title, summit_name, elevation_max, activities::text[] AS activities,
+-           ST_X(ST_Transform(geom, 4326)) AS lon,
+-           ST_Y(ST_Transform(geom, 4326)) AS lat,
+-           ST_X(ST_Transform(start_geom, 4326)) AS start_lon,
+-           ST_Y(ST_Transform(start_geom, 4326)) AS start_lat
+-    FROM {schema}.partner_routes"""  # nosec B608 (constant SQL)
+-
+-# the c2c waypoints of type access near the start of a route, with their distance
+-# in metres: the box (EPSG:3857 units, a metre is up to 2 of them below 60 N)
+-# uses the GiST index, the geography gives the distance
+-ACCESS_SQL = f"""
+-    SELECT w.document_id, d.dist
+-    FROM {schema}.waypoints w
+-    JOIN {schema}.documents doc
+-      ON doc.document_id = w.document_id AND doc.redirects_to IS NULL
+-    JOIN {schema}.documents_geometries g ON g.document_id = w.document_id
+-    CROSS JOIN LATERAL (SELECT ST_Distance(
+-        ST_Transform(g.geom, 4326)::geography,
+-        ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)::geography) AS dist) d
+-    WHERE w.waypoint_type = 'access'
+-      AND g.geom && ST_Expand(
+-          ST_Transform(ST_SetSRID(ST_MakePoint(:lon, :lat), 4326), 3857), :box)
+-      AND d.dist <= :distance
+-    ORDER BY d.dist, w.document_id
+-    LIMIT :limit"""  # nosec B608 (constant SQL, values bound)
+-
+-# the c2c routes of some waypoints: the main waypoint or an association
+-C2C_ROUTES_SQL = f"""
+-    SELECT x.waypoint_id, r.document_id, r.activities::text[] AS activities,
+-           l.title, rl.title_prefix
+-    FROM (
+-        SELECT main_waypoint_id AS waypoint_id, document_id
+-        FROM {schema}.routes WHERE main_waypoint_id = ANY(:ids)
+-        UNION
+-        SELECT parent_document_id, child_document_id FROM {schema}.associations
+-        WHERE parent_document_type = 'w' AND child_document_type = 'r'
+-          AND parent_document_id = ANY(:ids)) x
+-    JOIN {schema}.routes r ON r.document_id = x.document_id
+-    JOIN {schema}.documents d
+-      ON d.document_id = r.document_id AND d.redirects_to IS NULL
+-    JOIN {schema}.documents_locales l ON l.document_id = r.document_id
+-    LEFT JOIN {schema}.routes_locales rl ON rl.id = l.id"""  # nosec B608 (constant SQL)
+-
+-
+-def _distance(lon1, lat1, lon2, lat2):
+-    """Return the distance in metres between two WGS 84 points (haversine)."""
+-    p1, p2 = math.radians(lat1), math.radians(lat2)
+-    a = (
+-        math.sin((p2 - p1) / 2) ** 2
+-        + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+-    )
+-    return 2 * 6371000 * math.asin(math.sqrt(a))
+-
+-
+-def similarity(a, b):
+-    """Return the Jaccard index of the folded words of two titles."""
+-    words_a, words_b = set(places.full_key(a).split()), set(places.full_key(b).split())
+-    if not words_a or not words_b:
+-        return 0.0
+-    return len(words_a & words_b) / len(words_a | words_b)
+-
+-
+-def pick_route(title, activities, candidates):
+-    """Return `(document_id, similarity)` of the c2c route a title is, or None.
+-
+-    `candidates` are rows of `C2C_ROUTES_SQL` (a route has a row per locale).
+-    The best one, when it is like enough and no other route is close to it.
+-    """
+-    best = defaultdict(float)
+-    for row in candidates:
+-        if not set(activities) & set(row['activities'] or ()):
+-            continue
+-        full = f'{row["title_prefix"] or ""} {row["title"]}'
+-        score = max(similarity(title, full), similarity(title, row['title']))
+-        best[row['document_id']] = max(best[row['document_id']], score)
+-    ranked = sorted(best.items(), key=lambda item: -item[1])
+-    if not ranked or ranked[0][1] < MIN_SIMILARITY:
+-        return None
+-    if len(ranked) > 1 and ranked[0][1] - ranked[1][1] < AMBIGUITY:
+-        return None
+-    return ranked[0]
+-
+-
+-def _summit(route, found):
+-    """Return `(document_id, method, score)` of the summit of a route, or None."""
+-    if route['lon'] is not None:
+-        near = [
+-            (_distance(route['lon'], route['lat'], r['lon'], r['lat']), r)
+-            for r in found
+-        ]
+-        near = [(d, r) for d, r in near if d <= SUMMIT_DISTANCE]
+-        if len(near) == 1:
+-            return near[0][1]['waypoint_id'], 'name_geom', round(near[0][0], 1)
+-        return None
+-    if len(found) == 1:
+-        return found[0]['waypoint_id'], 'name', None
+-    return None
+-
+-
+-def match_routes(session, route_ids=None):
+-    """Match the routes (all when `route_ids` is None); return a Counter by role.
+-
+-    Replaces their non-manual matches. Does not commit.
+-    """
+-    sql = ROUTES_SQL
+-    if route_ids is not None:
+-        if not route_ids:
+-            return Counter()
+-        sql += ' WHERE id = ANY(:ids)'
+-    routes = session.execute(text(sql), {'ids': list(route_ids or [])}).mappings().all()
+-    hints = {}
+-    for route in routes:
+-        full, short = places.keys(route['summit_name'])
+-        if full:
+-            hints[route['id']] = _Hint(
+-                full, short, route['elevation_max'] or None, None, ''
+-            )
+-    candidates = _candidates(session, list(hints.values())) if hints else None
+-
+-    ids = [r['id'] for r in routes]
+-    manual = {
+-        (row.route_id, row.role): row.document_id
+-        for row in session.execute(
+-            text(
+-                f"""
+-                SELECT route_id, role, document_id
+-                FROM {schema}.partner_route_documents
+-                WHERE method = 'manual' AND route_id = ANY(:ids)"""  # nosec B608
+-            ),
+-            {'ids': ids},
+-        )
+-    }
+-    summits = {}
+-    for route in routes:
+-        if (route['id'], 'summit') in manual:
+-            summits[route['id']] = manual[(route['id'], 'summit')], 'manual', None
+-        elif route['id'] in hints:
+-            found = matches(hints[route['id']], candidates)
+-            summit = _summit(route, found)
+-            if summit:
+-                summits[route['id']] = summit
+-    c2c_routes = defaultdict(list)
+-    wanted = sorted({s[0] for s in summits.values()})
+-    if wanted:
+-        for row in session.execute(text(C2C_ROUTES_SQL), {'ids': wanted}).mappings():
+-            c2c_routes[row['waypoint_id']].append(row)
+-
+-    rows = []
+-    for route in routes:
+-        rid = route['id']
+-        if rid in summits:
+-            document_id, method, score = summits[rid]
+-            rows.append((rid, 'summit', document_id, method, score))
+-            picked = pick_route(
+-                route['title'], route['activities'], c2c_routes[document_id]
+-            )
+-            if picked:
+-                rows.append((rid, 'route', picked[0], 'name', round(picked[1], 3)))
+-        if route['start_lon'] is not None:
+-            access = session.execute(
+-                text(ACCESS_SQL),
+-                {
+-                    'lon': route['start_lon'],
+-                    'lat': route['start_lat'],
+-                    'box': 2 * ACCESS_DISTANCE,
+-                    'distance': ACCESS_DISTANCE,
+-                    'limit': MAX_ACCESS,
+-                },
+-            )
+-            rows.extend(
+-                (rid, 'access', a.document_id, 'geom', round(a.dist, 1)) for a in access
+-            )
+-
+-    session.execute(
+-        delete(PartnerRouteDocument).where(
+-            PartnerRouteDocument.route_id.in_(ids),
+-            PartnerRouteDocument.method != 'manual',
+-        )
+-    )
+-    # a manual match of the same role (or document) stays: no conflict wins
+-    values = [
+-        {'route_id': r, 'role': role, 'document_id': d, 'method': m, 'score': score}
+-        for r, role, d, m, score in rows
+-        if (r, role) not in manual or role == 'access'
+-    ]
+-    if values:
+-        session.execute(
+-            insert(PartnerRouteDocument).values(values).on_conflict_do_nothing()
+-        )
+-    counts = Counter(role for _, role, *_ in rows)
+-    log.info('Partner routes matched: %d routes, %s', len(routes), dict(counts))
+-    return counts
+-
+-
+-def main(argv=sys.argv):
+-    """Match all the partner routes again (the backfill)."""
+-    from c2corg_api.config import get_appsettings, setup_logging
+-
+-    if len(argv) != 2:
+-        print(f'usage: {argv[0]} <config_uri>')
+-        sys.exit(1)
+-    setup_logging(argv[1])
+-    DBSession.configure(
+-        bind=engine_from_config(get_appsettings(argv[1]), 'sqlalchemy.')
+-    )
+-    with DBSession() as session:
+-        match_routes(session)
+-        session.commit()
+-
+-
+-if __name__ == '__main__':
+-    main()
+diff --git a/c2corg_api/jobs/partner_routes.py b/c2corg_api/jobs/partner_routes.py
+deleted file mode 100644
+index a184e795..00000000
+--- a/c2corg_api/jobs/partner_routes.py
++++ /dev/null
+@@ -1,171 +0,0 @@
+-"""Store the routes of the partner outings (`partner_routes`) and their links.
+-
+-The adapters give an outing the route(s) it followed (`HarvestedOuting.routes`)
+-when the site has a route of its own (skitour.fr topos, gulliver.it
+-itineraries, bivouak.net topos, gipfelbuch.ch routes). After the outings are
+-upserted, the job upserts their routes by `(source, external_id)`, so that the
+-outings of one route share a row, and links each outing to its routes
+-(`partner_outing_routes`).
+-"""
+-
+-from sqlalchemy import delete, func, literal_column, null, select, tuple_
+-from sqlalchemy.dialects.postgresql import insert
+-
+-from c2corg_api.models.partner_outing import (
+-    PartnerOuting,
+-    PartnerOutingRoute,
+-    PartnerRoute,
+-)
+-
+-BATCH_SIZE = 500
+-# the fields of a route a later sighting fills when an earlier one had none
+-_OPTIONAL = (
+-    'url',
+-    'summit_name',
+-    'elevation_max',
+-    'lon',
+-    'lat',
+-    'start_lon',
+-    'start_lat',
+-    'lang',
+-)
+-# the union of the activities of the outings of the route, sorted
+-_ACTIVITIES = (
+-    'ARRAY(SELECT DISTINCT a FROM unnest(guidebook.partner_routes.activities'
+-    ' || EXCLUDED.activities) a ORDER BY a)'
+-)
+-
+-
+-def _merge(sightings):
+-    """Return one dict per route, the fields of all its sightings in the run.
+-
+-    `sightings` are `(outing, route)`. The first one gives the title; a field it
+-    lacks is taken from a later one (the url of a gipfelbuch route is only on
+-    some of its reports). The activities are those of all the outings.
+-    """
+-    merged = {}
+-    for outing, route in sightings:
+-        key = (outing.source, route.external_id)
+-        values = merged.get(key)
+-        if values is None:
+-            values = merged[key] = {
+-                'source': outing.source,
+-                'external_id': route.external_id,
+-                'title': route.title,
+-                'activities': set(),
+-                **{name: getattr(route, name) for name in _OPTIONAL},
+-            }
+-        values['activities'].update(outing.activities)
+-        for name in _OPTIONAL:
+-            if values[name] is None:
+-                values[name] = getattr(route, name)
+-    return list(merged.values())
+-
+-
+-def _point(lon, lat):
+-    if lon is None or lat is None:
+-        return null()
+-    return func.ST_Transform(func.ST_SetSRID(func.ST_MakePoint(lon, lat), 4326), 3857)
+-
+-
+-def _row(values, now):
+-    lon, lat = values.pop('lon'), values.pop('lat')
+-    start = _point(values.pop('start_lon'), values.pop('start_lat'))
+-    return {
+-        **values,
+-        'geom_quality': 'none' if lon is None or lat is None else 'summit',
+-        'activities': sorted(values['activities']),
+-        'geom': _point(lon, lat),
+-        'start_geom': start,
+-        'fetched_at': now,
+-    }
+-
+-
+-def _upsert_batch(session, routes, now):
+-    """Upsert the routes; return {(source, external_id): id}."""
+-    statement = insert(PartnerRoute).values([_row(dict(r), now) for r in routes])
+-    stored = PartnerRoute.__table__.c
+-    excluded = statement.excluded
+-    statement = statement.on_conflict_do_update(
+-        constraint='uq_partner_routes_source_external_id',
+-        set_={
+-            'title': excluded.title,
+-            'lang': func.coalesce(excluded.lang, stored.lang),
+-            'activities': literal_column(_ACTIVITIES),
+-            'start_geom': func.coalesce(excluded.start_geom, stored.start_geom),
+-            'url': func.coalesce(excluded.url, stored.url),
+-            'summit_name': func.coalesce(excluded.summit_name, stored.summit_name),
+-            'elevation_max': func.coalesce(
+-                excluded.elevation_max, stored.elevation_max
+-            ),
+-            'geom': func.coalesce(excluded.geom, stored.geom),
+-            'geom_quality': func.coalesce(
+-                func.nullif(excluded.geom_quality, 'none'), stored.geom_quality
+-            ),
+-            'fetched_at': excluded.fetched_at,
+-        },
+-    ).returning(PartnerRoute.id, PartnerRoute.source, PartnerRoute.external_id)
+-    return {(row.source, row.external_id): row.id for row in session.execute(statement)}
+-
+-
+-def _outing_ids(session, keys):
+-    """Return {(source, external_id): id} of the stored outings."""
+-    rows = session.execute(
+-        select(PartnerOuting.id, PartnerOuting.source, PartnerOuting.external_id).where(
+-            tuple_(PartnerOuting.source, PartnerOuting.external_id).in_(keys)
+-        )
+-    )
+-    return {(row.source, row.external_id): row.id for row in rows}
+-
+-
+-def upsert_routes(session, outings, now):
+-    """Upsert the routes of the outings and link the outings to them.
+-
+-    The outings must be stored already. A known route keeps its id and
+-    `first_seen_at`; its title is updated, and a field the new sighting lacks
+-    (url, summit, elevation, positions) keeps its stored value; its activities
+-    are merged with those of the outing. The links of an outing that names
+-    routes are replaced by those of this run; an outing that names none this
+-    run keeps its links (its detail page may just not have been read this
+-    time). A route is never deleted. Returns the ids of the routes upserted. Does
+-    not commit.
+-    """
+-    # one statement cannot update a row twice: the last occurrence wins, as in
+-    # upsert_outings
+-    unique = {(o.source, o.external_id): o for o in outings if o.routes}
+-    if not unique:
+-        return []
+-    routes = _merge((o, route) for o in unique.values() for route in o.routes)
+-    route_ids = {}
+-    for start in range(0, len(routes), BATCH_SIZE):
+-        route_ids.update(
+-            _upsert_batch(session, routes[start : start + BATCH_SIZE], now)
+-        )
+-
+-    keys = list(unique)
+-    outing_ids = {}
+-    for start in range(0, len(keys), BATCH_SIZE):
+-        outing_ids.update(_outing_ids(session, keys[start : start + BATCH_SIZE]))
+-    links = {}
+-    for key, outing in unique.items():
+-        outing_id = outing_ids.get(key)
+-        if outing_id is None:
+-            continue
+-        for position, route in enumerate(outing.routes):
+-            route_id = route_ids[(outing.source, route.external_id)]
+-            links.setdefault((outing_id, route_id), position)
+-    session.execute(
+-        delete(PartnerOutingRoute).where(
+-            PartnerOutingRoute.outing_id.in_(list(outing_ids.values()))
+-        )
+-    )
+-    if links:
+-        session.execute(
+-            insert(PartnerOutingRoute).values(
+-                [
+-                    {'outing_id': o, 'route_id': r, 'position': p}
+-                    for (o, r), p in links.items()
+-                ]
+-            )
+-        )
+-    return list(route_ids.values())
+diff --git a/c2corg_api/models/partner_outing.py b/c2corg_api/models/partner_outing.py
+index cd75378e..3c97e86e 100644
+--- a/c2corg_api/models/partner_outing.py
++++ b/c2corg_api/models/partner_outing.py
+@@ -1,13 +1,11 @@
+ from geoalchemy2 import Geometry
+ from sqlalchemy import (
+     ARRAY,
+-    REAL,
+     Boolean,
+     CheckConstraint,
+     Column,
+     Date,
+     DateTime,
+-    ForeignKey,
+     ForeignKeyConstraint,
+     Index,
+     Integer,
+@@ -108,6 +106,12 @@ class PartnerOuting(Base):
+     # 'conditions', 'access'...: see HarvestedOuting.texts). Stored, NEVER
+     # served by the API (the partners' licences forbid republishing them).
+     texts = Column(JSONB)
++    # The routes (itineraries, topos) the outing followed, the main one first:
++    # [{"id": "<the id of the route on the site, or a key made of its names>",
++    # "title": "...", "url": "..."}] (see HarvestedRoute). NULL: not known (the
++    # run did not read them: the stored value is kept); [] : read, none. The
++    # route data lives here, on each outing: a route has no row of its own.
++    routes = Column(JSONB)
+     geom = Column(Geometry(geometry_type='POINT', srid=3857, spatial_index=False))
+     geom_quality = Column(
+         String(16), nullable=False, default='none', server_default='none'
+@@ -127,174 +131,6 @@ class PartnerOuting(Base):
+     )
+ 
+ 
+-# how the position of a partner route is known: the summit, as the partner gives
+-# it, or unknown (the start of the route is `start_geom`)
+-ROUTE_GEOM_QUALITIES = ('summit', 'none')
+-# the state of the details page of a route: read (`ok`), to try again (`failed`),
+-# or not usable (`invalid`), see jobs/partner_route_details.py
+-DETAILS_STATUSES = ('ok', 'failed', 'invalid')
+-# what a partner route is matched to: the c2c route, the highest summit, a
+-# parking / access waypoint, and how
+-MATCH_ROLES = ('route', 'summit', 'access')
+-MATCH_METHODS = ('manual', 'name', 'geom', 'name_geom')
+-
+-
+-class PartnerRoute(Base):
+-    """The route (itinerary, "topo") of partner outings, as the partner names it.
+-
+-    One row per route of a partner site that gives its routes an identity
+-    (skitour.fr topos, gulliver.it itineraries, bivouak.net topos, gipfelbuch.ch
+-    routes), upserted with the outings that follow it: several outings of the
+-    same route share the row. Kept for good (never purged with its outings).
+-    Matched to the c2c documents in `partner_route_documents`.
+-    """
+-
+-    __tablename__ = 'partner_routes'
+-    __table_args__ = (
+-        UniqueConstraint(
+-            'source', 'external_id', name='uq_partner_routes_source_external_id'
+-        ),
+-        CheckConstraint(
+-            _in_list('geom_quality', ROUTE_GEOM_QUALITIES),
+-            name='partner_routes_geom_quality_check',
+-        ),
+-        CheckConstraint(
+-            _in_list('details_status', DETAILS_STATUSES),
+-            name='partner_routes_details_status_check',
+-        ),
+-        Index('partner_routes_geom_idx', 'geom', postgresql_using='gist'),
+-        Index('partner_routes_area_ids_idx', 'area_ids', postgresql_using='gin'),
+-        {'schema': schema},
+-    )
+-
+-    id = Column(Integer, primary_key=True)
+-    source = Column(String(32), nullable=False)
+-    # the id of the route on the site ('4213'), or a key made of its names
+-    # when the site gives no id where it is read (gipfelbuch: 'name:...')
+-    external_id = Column(String(128), nullable=False)
+-    title = Column(String(300), nullable=False)
+-    # the language of the title: the default one of the source
+-    lang = Column(String(2))
+-    # the route page on the partner site, when known
+-    url = Column(String(500))
+-    summit_name = Column(String(200))
+-    elevation_max = Column(SmallInteger)
+-    # the union of the activities of its outings. No GIN index: PostgreSQL 9.6
+-    # has no default operator class for enum arrays (as partner_outings).
+-    activities = Column(
+-        ArrayOfEnum(enums.activity_type),
+-        nullable=False,
+-        default=list,
+-        server_default=text("'{}'"),
+-    )
+-    # the summit (or route) point, when the partner gives it
+-    geom = Column(Geometry(geometry_type='POINT', srid=3857, spatial_index=False))
+-    geom_quality = Column(
+-        String(16), nullable=False, default='none', server_default='none'
+-    )
+-    # the start (parking) point, when the partner gives it
+-    start_geom = Column(Geometry(geometry_type='POINT', srid=3857, spatial_index=False))
+-    # the areas (all types) containing geom
+-    area_ids = Column(
+-        ARRAY(Integer),
+-        nullable=False,
+-        default=list,
+-        server_default=text("'{}'"),
+-    )
+-    # the details page of the route (NULL: never read); `details_fetched_at` is
+-    # the last attempt
+-    details_status = Column(String(16))
+-    details_attempts = Column(
+-        SmallInteger, nullable=False, default=0, server_default=text('0')
+-    )
+-    details_fetched_at = Column(DateTime(timezone=True))
+-    first_seen_at = Column(
+-        DateTime(timezone=True), nullable=False, server_default=func.now()
+-    )
+-    fetched_at = Column(
+-        DateTime(timezone=True), nullable=False, server_default=func.now()
+-    )
+-
+-
+-class PartnerOutingRoute(Base):
+-    """The link of a partner outing to the route(s) it followed.
+-
+-    Usually one route per outing; a skitour.fr outing can link several topos
+-    (`position` keeps their order, 0 for the main one). Deleted with the outing
+-    or the route.
+-    """
+-
+-    __tablename__ = 'partner_outing_routes'
+-    __table_args__ = (
+-        Index('partner_outing_routes_route_id_idx', 'route_id'),
+-        {'schema': schema},
+-    )
+-
+-    outing_id = Column(
+-        Integer,
+-        ForeignKey(f'{schema}.partner_outings.id', ondelete='CASCADE'),
+-        primary_key=True,
+-    )
+-    route_id = Column(
+-        Integer,
+-        ForeignKey(f'{schema}.partner_routes.id', ondelete='CASCADE'),
+-        primary_key=True,
+-    )
+-    position = Column(SmallInteger, nullable=False, default=0, server_default=text('0'))
+-
+-
+-class PartnerRouteDocument(Base):
+-    """The match of a partner route to a c2c document.
+-
+-    `role`: the c2c route, the highest summit waypoint, or a parking / access
+-    waypoint of the route. A `manual` match is never replaced nor deleted by the
+-    matcher (jobs/partner_route_matching.py). `score`: the title similarity
+-    (`name`) or the distance in metres (`geom`).
+-    """
+-
+-    __tablename__ = 'partner_route_documents'
+-    __table_args__ = (
+-        CheckConstraint(
+-            _in_list('role', MATCH_ROLES), name='partner_route_documents_role_check'
+-        ),
+-        CheckConstraint(
+-            _in_list('method', MATCH_METHODS),
+-            name='partner_route_documents_method_check',
+-        ),
+-        Index(
+-            'partner_route_documents_one_route_idx',
+-            'route_id',
+-            unique=True,
+-            postgresql_where=text("role = 'route'"),
+-        ),
+-        Index(
+-            'partner_route_documents_one_summit_idx',
+-            'route_id',
+-            unique=True,
+-            postgresql_where=text("role = 'summit'"),
+-        ),
+-        Index('partner_route_documents_document_id_idx', 'document_id'),
+-        {'schema': schema},
+-    )
+-
+-    route_id = Column(
+-        Integer,
+-        ForeignKey(f'{schema}.partner_routes.id', ondelete='CASCADE'),
+-        primary_key=True,
+-    )
+-    role = Column(String(16), primary_key=True)
+-    document_id = Column(
+-        Integer,
+-        ForeignKey(f'{schema}.documents.document_id', ondelete='CASCADE'),
+-        primary_key=True,
+-    )
+-    method = Column(String(16), nullable=False)
+-    score = Column(REAL)
+-    matched_at = Column(
+-        DateTime(timezone=True), nullable=False, server_default=func.now()
+-    )
+-
+-
+ # the state of a partner track: read (`ok`), to try again (`failed`: the site
+ # failed), or not usable (`invalid`: not a GPX, too big, no line; tried again
+ # only when the outing links to another file)
+diff --git a/c2corg_api/partners/model.py b/c2corg_api/partners/model.py
+index 8e788222..80288fcd 100644
+--- a/c2corg_api/partners/model.py
++++ b/c2corg_api/partners/model.py
+@@ -44,28 +44,22 @@ class RateLimit:
+ class HarvestedRoute:
+     """The route (itinerary, "topo") an outing followed, as its partner names it.
+ 
+-    Only for the sites that give a route its own identity: a skitour.fr topo,
+-    a gulliver.it itinerary, a bivouak.net topo, a gipfelbuch.ch route.
+-    `external_id` is unique within the source: the id of the site, or (when the
+-    site gives the route no id where we read it) a key made of its names
+-    (`name:...`, see the adapter). The route is upserted by `(source,
+-    external_id)`: the outings of the same route share one row.
++    Only for the sites that give a route its own identity: a skitour.fr topo, a
++    gulliver.it itinerary, a bivouak.net topo, a gipfelbuch.ch route. It is not
++    stored apart: it is the shape of an entry of `partner_outings.routes`
++    (`{id, title}`, and `url` where the adapter cannot build it), each
++    outing keeping its own copy (the clients read the most recent outing of a
++    route id for the up-to-date data). `external_id` identifies the route within
++    the source: the id of the site, or (when the site gives it none where we
++    read it) a key made of its names (`name:...`, see the adapter).
+     """
+ 
+     external_id: str  # <= 128 chars
+     title: str  # plain text, <= 300 chars
+-    url: str | None = None  # the route page on the partner site
+-    summit_name: str | None = None
+-    elevation_max: int | None = None
+-    # the summit of the route, WGS 84
+-    lon: float | None = None
+-    lat: float | None = None
+-    # the start (parking) of the route, when the partner gives one
+-    start_lon: float | None = None
+-    start_lat: float | None = None
+-    lang: str | None = None  # of the title
+-    # 'summit' when lon / lat are, else 'none'
+-    geom_quality: GeomQuality = 'none'
++    # The route page on the partner site, only for a source whose
++    # `route_url(external_id)` cannot build it (the job stores it with the
++    # outing then, and drops it otherwise).
++    url: str | None = None
+ 
+ 
+ @dataclass(frozen=True, slots=True)
+@@ -109,10 +103,13 @@ class HarvestedOuting:
+     # alpha-2) and `region` against the areas. Adapters fill what they know.
+     summit_name: str | None = None
+     country: str | None = None
+-    # the route(s) the outing followed, the main one first (a skitour.fr outing
+-    # can link several topos). Empty when the site has no route concept
+-    # (skitourenportal.eu, on-ice.it) or the outing names none.
+-    routes: tuple[HarvestedRoute, ...] = ()
++    # The route(s) the outing followed, the main one first (a skitour.fr outing
++    # can link several topos). Tri-state, as the outing is re-read for a few
++    # days and can change: None (the default) = this run did not read them (a
++    # detail page deferred...): the stored routes are kept; () = read, the
++    # outing names none (or the site has no route concept: skitourenportal.eu,
++    # on-ice.it): the stored routes are cleared.
++    routes: tuple[HarvestedRoute, ...] | None = None
+ 
+ 
+ @dataclass(frozen=True, slots=True)
+diff --git a/c2corg_api/partners/normalise.py b/c2corg_api/partners/normalise.py
+index be2695ac..c6e8821d 100644
+--- a/c2corg_api/partners/normalise.py
++++ b/c2corg_api/partners/normalise.py
+@@ -201,43 +201,13 @@ def to_int(value):
+ ROUTE_ID_MAX_LENGTH = 128
+ 
+ 
+-def route(
+-    external_id,
+-    title,
+-    url=None,
+-    summit_name=None,
+-    elevation_max=None,
+-    lon=None,
+-    lat=None,
+-    start_lon=None,
+-    start_lat=None,
+-    lang=None,
+-):
++def route(external_id, title, url=None):
+     """Return a `HarvestedRoute`, or None without an id or a title.
+ 
+-    The title and the summit are cleaned (HTML, spaces), the id is stripped;
+-    unusable coordinates are dropped, as is an elevation that is not plausible.
+-    `lon` / `lat` are the summit (quality 'summit'), `start_*` the start.
++    The title is cleaned (HTML, spaces), the id is stripped.
+     """
+     external_id = str(external_id).strip() if external_id is not None else ''
+     title = clean_text(title, 300)
+     if not external_id or len(external_id) > ROUTE_ID_MAX_LENGTH or not title:
+         return None
+-    elevation = to_int(elevation_max)
+-    if not valid_lonlat(lon, lat):
+-        lon = lat = None
+-    if not valid_lonlat(start_lon, start_lat):
+-        start_lon = start_lat = None
+-    return HarvestedRoute(
+-        external_id=external_id,
+-        title=title,
+-        url=url or None,
+-        summit_name=clean_text(summit_name, 200) or None,
+-        elevation_max=elevation if elevation and 0 < elevation < 9000 else None,
+-        lon=lon,
+-        lat=lat,
+-        start_lon=start_lon,
+-        start_lat=start_lat,
+-        lang=lang,
+-        geom_quality='summit' if lon is not None else 'none',
+-    )
++    return HarvestedRoute(external_id=external_id, title=title, url=url or None)
+diff --git a/c2corg_api/partners/sources/bivouak.py b/c2corg_api/partners/sources/bivouak.py
+index 8d7b3bc6..e7cbc36c 100644
+--- a/c2corg_api/partners/sources/bivouak.py
++++ b/c2corg_api/partners/sources/bivouak.py
+@@ -50,6 +50,7 @@ log = logging.getLogger(__name__)
+ 
+ BASE_URL = 'https://www.bivouak.net'
+ LIST_URL = f'{BASE_URL}/topos/liste_des_sorties.php'
++TOPO_URL = f'{BASE_URL}/topos/topo-{{}}.html'
+ FEED_URL = f'{BASE_URL}/rss/outings/outings.rss'
+ # the sports, in the order they are listed and looked up: bit -> code
+ SPORTS = {1: 'ski', 2: 'rando', 8: 'raquettes', 4: 'vtt', 16: 'parapente'}
+@@ -172,31 +173,10 @@ class BivouakAdapter:
+         'liste_des_sorties': {CARD: 3},
+     }
+ 
+-    # the details phase (jobs/partner_route_details.py): the page of the topo; the
+-    # site asks for 10 s between requests, so few a run
+-    ROUTE_DETAILS_PER_RUN: ClassVar[int] = 2
+-
+-    @staticmethod
+-    def route_details_url(external_id, url):
+-        return url
+-
+     @staticmethod
+-    def parse_route_details(markup):
+-        """Return `{'elevation_max', 'summit_name'}` of a topo page, or None.
+-
+-        Read from the labelled list of the page ('Sommet', 'Altitude'); None when
+-        it has neither.
+-        """
+-        values = {}
+-        for term in htmlparse.parse(markup).select('dl dt'):
+-            label = htmlparse.text_of(term).strip().lower()
+-            definition = term.find_next_sibling('dd')
+-            text = htmlparse.text_of(definition) if definition else ''
+-            if label == 'altitude' and _int(text):
+-                values['elevation_max'] = _int(text)
+-            elif label == 'sommet' and text:
+-                values['summit_name'] = normalise.clean_text(text, 200)
+-        return values or None
++    def route_url(route_id) -> str | None:
++        """Return the page of a topo, built from its id (the site ignores the slug)."""
++        return TOPO_URL.format(route_id)
+ 
+     def fetch(self, ctx: FetchContext) -> FetchResult:
+         result = FetchResult(outings=[], skipped=Counter())
+@@ -422,9 +402,9 @@ class _Run:
+             if detail.get('massif'):
+                 values['region'] = detail['massif']
+             lat, lng = detail.get('lat'), detail.get('lng')
++            # the page was read: the outing has this topo, or none
+             route = _route(detail)
+-            if route is not None:
+-                values['routes'] = (route,)
++            values['routes'] = (route,) if route is not None else ()
+             if normalise.valid_lonlat(lng, lat):
+                 values.update(
+                     lon=lng,
+@@ -475,8 +455,7 @@ def _route(detail):
+     """Return the route (the topo of the outing) of a detail dict, or None.
+ 
+     The breadcrumb names the way only ("Depuis l'Aiguille du Midi."): the title
+-    is '<summit> - <way>' when the topo has a summit. The map is centred on the
+-    summit of the topo when there is one: it is the position of the route then.
++    is '<summit> - <way>' when the topo has a summit.
+     """
+     topo = detail.get('topo')
+     if not isinstance(topo, dict):
+@@ -486,11 +465,6 @@ def _route(detail):
+     return normalise.route(
+         topo.get('id'),
+         f'{summit} - {way}' if summit and way else way,
+-        url=topo.get('url'),
+-        summit_name=summit,
+-        lon=detail.get('lng') if summit else None,
+-        lat=detail.get('lat') if summit else None,
+-        lang='fr',
+     )
+ 
+ 
+@@ -509,11 +483,7 @@ def _extract_detail(text):
+     match = _TOPO.search(str(topo.get('href', ''))) if topo is not None else None
+     title = normalise.clean_text(htmlparse.text_of(topo), 300) if match else ''
+     if match and title:
+-        detail['topo'] = {
+-            'id': match.group(1),
+-            'title': title,
+-            'url': urljoin(LIST_URL, topo['href']),
+-        }
++        detail['topo'] = {'id': match.group(1), 'title': title}
+     if viewer is not None:
+         lat, lng = _float(viewer.get('data-lat')), _float(viewer.get('data-lng'))
+         if normalise.valid_lonlat(lng, lat):
+diff --git a/c2corg_api/partners/sources/gipfelbuch.py b/c2corg_api/partners/sources/gipfelbuch.py
+index a8a5b190..ad538918 100644
+--- a/c2corg_api/partners/sources/gipfelbuch.py
++++ b/c2corg_api/partners/sources/gipfelbuch.py
+@@ -11,13 +11,10 @@ HTML is read by labelled elements (`REQUIRED_SELECTORS`), never by position.
+ The report text, the route notes and the photos are never read.
+ 
+ The route of a report: the listing gives its name under the summit ("Normalroute
+-ab PP bei Vordere Fildrich"); the route has an id (`/routen/<id>-<slug>`) only on
+-the page of a report, which is read once per summit. When the page read for the
+-summit links a route of the same name, the route is that one: `external_id` is
+-its numeric id and it gets its page link. Otherwise it is keyed by its names
+-(`name:<summit>|<altitude>|<route>`, folded). Trade-off: a route can exist under
+-both keys until a page is read for its summit (acceptable: the matcher links both
+-rows to the same c2c route).
++ab PP bei Vordere Fildrich"), and is read every run, so an outing without one
++has none. The route is keyed by its names (`name:<summit>|<altitude>|<route>`,
++folded: stable whether or not a page was read); when the page read for the
++summit links a route of the same name, the route also gets that page link.
+ """
+ 
+ import datetime
+@@ -63,7 +60,6 @@ _AUTHOR = re.compile(r'^Autor:\s*')
+ MAX_ALTITUDE = 9000
+ ROUTE_LINK = '.page-title h2 a[href^="/routen/"]'
+ _ROUTE_PATH = re.compile(r'^/routen/(\d+)-')
+-_ROUTE_URL_ID = re.compile(r'/routen/(\d+)-')
+ 
+ 
+ def _slug(text):
+@@ -196,19 +192,14 @@ class GipfelbuchAdapter:
+         'detail': ['#map-container-inner', ROUTE_LINK],
+     }
+ 
+-    # the details phase (jobs/partner_route_details.py): the page of a route
+-    # with the id of the site only
+     @staticmethod
+-    def route_details_url(external_id, url):
+-        return url if str(external_id).isdigit() else None
++    def route_url(route_id) -> str | None:
++        """Return the page of a route with a numeric id (no slug needed), else None.
+ 
+-    @staticmethod
+-    def parse_route_details(markup):
+-        """Return `{'lon', 'lat'}` (the summit, the map of the route page) or None."""
+-        place = parse_detail(markup)
+-        if not place or place['lon'] is None:
+-            return None
+-        return {'lon': place['lon'], 'lat': place['lat']}
++        The routes are keyed by their names (`name:...`) and have no page we
++        can build: their link is the one read on the page of a report, when any.
++        """
++        return f'{SITE_URL}/routen/{route_id}' if str(route_id).isdigit() else None
+ 
+     # the author (its text and tooltip): "user1", "user2"... in a recording
+     PSEUDONYMISE_SELECTORS: ClassVar[dict[str, list[str]]] = {
+@@ -320,8 +311,7 @@ class _Run:
+         if located:
+             values.update(lon=place['lon'], lat=place['lat'], geom_quality='summit')
+         route = self._route(article, values, place)
+-        if route is not None:
+-            values['routes'] = (route,)
++        values['routes'] = (route,) if route is not None else ()
+         return HarvestedOuting(**values)
+ 
+     @staticmethod
+@@ -336,25 +326,16 @@ class _Run:
+         summit = values['summit_name']
+         if not name or not summit:
+             return None
+-        place = place or {}
+-        page = place.get('route')
+-        url = external_id = None
++        page = (place or {}).get('route')
++        url = None
+         if isinstance(page, dict) and places.full_key(
+             page.get('name')
+         ) == places.full_key(name):
+             url = page.get('url')
+-            found = _ROUTE_URL_ID.search(url or '')
+-            external_id = found.group(1) if found else None
+-        altitude = values['elevation_max']
+         return normalise.route(
+-            external_id or route_key(summit, altitude, name),
++            route_key(summit, values['elevation_max'], name),
+             f'{summit}: {name}',
+             url=url,
+-            summit_name=summit,
+-            elevation_max=altitude,
+-            lon=place.get('lon'),
+-            lat=place.get('lat'),
+-            lang='de',
+         )
+ 
+     @staticmethod
+diff --git a/c2corg_api/partners/sources/gulliver.py b/c2corg_api/partners/sources/gulliver.py
+index 2a894d73..49b45df7 100644
+--- a/c2corg_api/partners/sources/gulliver.py
++++ b/c2corg_api/partners/sources/gulliver.py
+@@ -184,7 +184,7 @@ def title_from_slug(permalink):
+     return text[:1].upper() + text[1:]
+ 
+ 
+-def route_url(permalink):
++def route_page(permalink):
+     """Return the page of the route of a report link, None if it is not one.
+ 
+     A report is a WordPress comment of its route (`comment_post_ID`), its link
+@@ -372,6 +372,16 @@ class GulliverAdapter:
+     TRACK_LICENCE = 'CC BY-NC-ND'
+     # 5 pages + 1 front page + 15 reports + 24 routes = 45 at most
+     rate = RateLimit(2.0, 45, 20)
++
++    @staticmethod
++    def route_url(route_id) -> str | None:
++        """None: the id is a WordPress post id, with no verified page to build.
++
++        The route page derived from the link of a report is stored with each
++        outing instead (`route_page`).
++        """
++        return None
++
+     # two endpoints end with `/comments`
+     ENDPOINTS: ClassVar[dict[str, str]] = {
+         '/front_page/comments': 'front_page_comments'
+@@ -630,11 +640,7 @@ class _Run:
+         partner_route = normalise.route(
+             _int(report['route_id']),
+             values['title'] if values['title'] != report['id'] else None,
+-            url=route_url(permalink),
+-            elevation_max=route.get('alt_top'),
+-            start_lon=lng,
+-            start_lat=lat,
+-            lang='it',
++            url=route_page(permalink),
+         )
+         if partner_route is not None:
+             values['routes'] = (partner_route,)
+diff --git a/c2corg_api/partners/sources/skitour.py b/c2corg_api/partners/sources/skitour.py
+index a0a3c3c0..c3ed3977 100644
+--- a/c2corg_api/partners/sources/skitour.py
++++ b/c2corg_api/partners/sources/skitour.py
+@@ -127,6 +127,11 @@ class SkitourAdapter:
+     PAGE_SIZE: ClassVar[int] = 200
+     MAX_DAYS: ClassVar[int] = 31
+ 
++    @staticmethod
++    def route_url(route_id) -> str | None:
++        """Return the page of a topo (a route), built from its id: no request."""
++        return TOPO_URL.format(route_id)
++
+     def fetch(self, ctx: FetchContext) -> FetchResult:
+         require_secrets(ctx, self.required_secrets)
+         headers = {'cle': ctx.secrets['SKITOUR_API_KEY']}
+@@ -246,7 +251,7 @@ class SkitourAdapter:
+             lon=lon,
+             lat=lat,
+             geom_quality=quality,
+-            routes=_routes(item.get('topos'), item.get('depart')),
++            routes=_routes(item.get('topos')),
+         )
+ 
+     @staticmethod
+@@ -319,33 +324,20 @@ def _summit_name(summits) -> str | None:
+     return best[1] if best else None
+ 
+ 
+-def _routes(topos, depart=None):
++def _routes(topos):
+     """Return the routes of the topos of an outing, in their order, once each.
+ 
+-    The name of a topo is '<summit>, <way>' ('Pic du Lac Blanc, Par le tunnel'):
+-    its head is the summit. The position of the topo is not in the listing (it
+-    is in `/api/topo/<id>`, not read). The start point of the outing (`depart`)
+-    is the start of the topo only when the outing has exactly one.
++    The listing is read every run: no topo means the outing has none (an author
++    can remove them), so the result is `()`, never None.
+     """
+-    topos = topos if isinstance(topos, list) else []
+-    start = depart if isinstance(depart, dict) and len(topos) == 1 else {}
+     routes = {}
+-    for topo in topos:
++    for topo in topos if isinstance(topos, list) else []:
+         if not isinstance(topo, dict):
+             continue
+         topo_id = normalise.to_int(topo.get('id'))
+-        title = normalise.clean_text(topo.get('nom'), 300)
+         if topo_id is None or topo_id <= 0 or topo_id in routes:
+             continue
+-        route = normalise.route(
+-            topo_id,
+-            title,
+-            url=TOPO_URL.format(topo_id),
+-            summit_name=title.split(',')[0] if ',' in title else None,
+-            start_lon=_coordinate(start.get('lng')),
+-            start_lat=_coordinate(start.get('lat')),
+-            lang='fr',
+-        )
++        route = normalise.route(topo_id, topo.get('nom'))
+         if route is not None:
+             routes[topo_id] = route
+     return tuple(routes.values())
+diff --git a/c2corg_api/tests/contract/routes.txt b/c2corg_api/tests/contract/routes.txt
+index e4e62c1c..1f351e05 100644
+--- a/c2corg_api/tests/contract/routes.txt
++++ b/c2corg_api/tests/contract/routes.txt
+@@ -99,7 +99,6 @@ GET     /outings/{id}/{lang}/{version_id}  [public]
+ GET     /partner-outings  [public]
+ GET     /partner-outings/sources  [public]
+ GET     /partner-outings/{id}/track  [public]
+-GET     /partner-routes  [public]
+ GET     /personal-feed  [authenticated]
+ GET     /profile-feed  [public]
+ GET     /profiles  [authenticated]
+diff --git a/c2corg_api/tests/contract/snapshots/partner_outings_listing.json b/c2corg_api/tests/contract/snapshots/partner_outings_listing.json
+index 36d9a008..2343e0a8 100644
+--- a/c2corg_api/tests/contract/snapshots/partner_outings_listing.json
++++ b/c2corg_api/tests/contract/snapshots/partner_outings_listing.json
+@@ -62,11 +62,8 @@
+         },
+         "routes": [
+           {
+-            "document_id": "null",
+             "id": "str",
+-            "lang": "str",
+             "source": "str",
+-            "summit_name": "str",
+             "title": "str",
+             "url": "str"
+           }
+diff --git a/c2corg_api/tests/contract/snapshots/partner_outings_listing_filtered.json b/c2corg_api/tests/contract/snapshots/partner_outings_listing_filtered.json
+index 3983f87e..1780fb5d 100644
+--- a/c2corg_api/tests/contract/snapshots/partner_outings_listing_filtered.json
++++ b/c2corg_api/tests/contract/snapshots/partner_outings_listing_filtered.json
+@@ -45,11 +45,8 @@
+         "region": "str",
+         "routes": [
+           {
+-            "document_id": "null",
+             "id": "str",
+-            "lang": "str",
+             "source": "str",
+-            "summit_name": "str",
+             "title": "str",
+             "url": "str"
+           }
+diff --git a/c2corg_api/tests/contract/snapshots/partner_routes_listing.json b/c2corg_api/tests/contract/snapshots/partner_routes_listing.json
+deleted file mode 100644
+index 5fd0f69c..00000000
+--- a/c2corg_api/tests/contract/snapshots/partner_routes_listing.json
++++ /dev/null
+@@ -1,51 +0,0 @@
+-{
+-  "body": {
+-    "items": [
+-      {
+-        "activities": [
+-          "str"
+-        ],
+-        "areas": [
+-          {
+-            "area_type": "str",
+-            "document_id": "int",
+-            "title": "str"
+-          }
+-        ],
+-        "credit": {
+-          "site": "str",
+-          "site_url": "str"
+-        },
+-        "document_id": "null",
+-        "documents": [
+-          {
+-            "document_id": "int",
+-            "method": "str",
+-            "role": "str"
+-          }
+-        ],
+-        "elevation_max": "null",
+-        "geometry": {
+-          "geom": "str",
+-          "quality": "str"
+-        },
+-        "id": "str",
+-        "lang": "str",
+-        "last_outing_date": "str",
+-        "outing_count": "int",
+-        "source": "str",
+-        "summit_name": "str",
+-        "title": "str",
+-        "url": "str"
+-      }
+-    ],
+-    "total": "int"
+-  },
+-  "headers": {
+-    "Access-Control-Allow-Origin": "http://localhost:6553",
+-    "Access-Control-Expose-Headers": "Content-Type",
+-    "Cache-Control": "public, max-age=120",
+-    "Content-Type": "application/json"
+-  },
+-  "status": 200
+-}
+diff --git a/c2corg_api/tests/contract/test_partner_outings.py b/c2corg_api/tests/contract/test_partner_outings.py
+index 8ecf2c93..c8eef00a 100644
+--- a/c2corg_api/tests/contract/test_partner_outings.py
++++ b/c2corg_api/tests/contract/test_partner_outings.py
+@@ -9,19 +9,14 @@ from c2corg_api.models.document import DocumentGeometry, DocumentLocale
+ from c2corg_api.models.outing import Outing, OutingLocale
+ from c2corg_api.models.partner_outing import (
+     PartnerOuting,
+-    PartnerOutingRoute,
+-    PartnerRoute,
+-    PartnerRouteDocument,
+     PartnerSource,
+     PartnerTrack,
+ )
+-from c2corg_api.models.waypoint import Waypoint, WaypointLocale
+ from c2corg_api.tests.contract import check_snapshot, contract
+ 
+ LISTING = ('GET', '/partner-outings')
+ SOURCES = ('GET', '/partner-outings/sources')
+ TRACK = ('GET', '/partner-outings/{id}/track')
+-ROUTES = ('GET', '/partner-routes')
+ 
+ DAY = date(2026, 11, 22)
+ 
+@@ -84,6 +79,7 @@ def rows(session, user_ids, monkeypatch):
+             snow={'top_cm': 40},
+             gpx_url='https://skitour.fr/sorties/123456.gpx',
+             texts={'narrative': 'A partner narrative, never served'},
++            routes=[{'id': '4213', 'title': "Pic de l'Etendard, Combe NE"}],
+             elevation_max=3464,
+             geom='SRID=3857;POINT(110 110)',
+             geom_quality='summit',
+@@ -91,40 +87,6 @@ def rows(session, user_ids, monkeypatch):
+         )
+     )
+     session.flush()
+-    route = PartnerRoute(
+-        source='skitour',
+-        external_id='4213',
+-        title="Pic de l'Etendard, Combe NE",
+-        url='https://skitour.fr/topos/4213',
+-        summit_name="Pic de l'Etendard",
+-        lang='fr',
+-        activities=['skitouring'],
+-        geom='SRID=3857;POINT(100 100)',
+-        geom_quality='summit',
+-        area_ids=[area.document_id],
+-    )
+-    summit = Waypoint(
+-        waypoint_type='summit',
+-        locales=[WaypointLocale(lang='fr', title="Pic de l'Etendard")],
+-    )
+-    session.add_all([route, summit])
+-    session.flush()
+-    session.add(
+-        PartnerRouteDocument(
+-            route_id=route.id,
+-            role='summit',
+-            document_id=summit.document_id,
+-            method='name',
+-        )
+-    )
+-    session.add(
+-        PartnerOutingRoute(
+-            outing_id=session.query(PartnerOuting.id)
+-            .filter_by(source='skitour', external_id='123456')
+-            .scalar(),
+-            route_id=route.id,
+-        )
+-    )
+     session.add(
+         PartnerTrack(
+             source='skitour',
+@@ -182,14 +144,6 @@ class TestPartnerOutings:
+         assert response.status_int == 200
+ 
+ 
+-class TestPartnerRoutes:
+-    @contract(ROUTES)
+-    def test_listing(self, browser):
+-        response = browser.get('/partner-routes', params={'sources': 'skitour'})
+-        check_snapshot('partner_routes_listing', response)
+-        assert [i['id'] for i in response.json['items']] == ['skitour:4213']
+-
+-
+ class TestPartnerOutingsSources:
+     @contract(SOURCES)
+     def test_sources(self, browser):
+diff --git a/c2corg_api/tests/jobs/test_harvest_partner_outings.py b/c2corg_api/tests/jobs/test_harvest_partner_outings.py
+index adb8b13d..347244b4 100644
+--- a/c2corg_api/tests/jobs/test_harvest_partner_outings.py
++++ b/c2corg_api/tests/jobs/test_harvest_partner_outings.py
+@@ -29,7 +29,12 @@ from c2corg_api.partners.adapter import (
+     require_secrets,
+ )
+ from c2corg_api.partners.lookups import MemoryLookupCache
+-from c2corg_api.partners.model import FetchResult, HarvestedOuting, RateLimit
++from c2corg_api.partners.model import (
++    FetchResult,
++    HarvestedOuting,
++    HarvestedRoute,
++    RateLimit,
++)
+ from c2corg_api.partners.sources import REGISTRY
+ from c2corg_api.partners.transport import FixtureTransport
+ 
+@@ -1311,3 +1316,69 @@ def test_harvest_script_force_runs_anyway():
+     settings = {'harvest.partners.enabled': 'false'}
+     harvest = run_script(settings, ['x', 'development.ini', '--force'])
+     harvest.assert_called_once_with({'harvest.partners.enabled': 'true'})
++
++
++# ------------------------------------------------------------------ routes
++
++
++def stored_routes(db, external_id='1', source='fake'):
++    db.expire_all()
++    return db.scalar(
++        select(PartnerOuting.routes).where(
++            PartnerOuting.source == source, PartnerOuting.external_id == external_id
++        )
++    )
++
++
++def test_the_routes_are_stored_with_the_outing(db):
++    route = HarvestedRoute(external_id='12', title='Summit, North', url='https://x/12')
++    job.upsert_outings(db, [outing('1', routes=(route,))], NOW)
++    # the fake source cannot build the page of a route: the link is stored too
++    assert stored_routes(db) == [
++        {'id': '12', 'title': 'Summit, North', 'url': 'https://x/12'}
++    ]
++
++
++def test_the_link_of_a_route_is_stored_only_where_the_source_cannot_build_it(db):
++    link = 'https://elsewhere.example/page'
++    routes = (HarvestedRoute(external_id='12', title='Topo', url=link),)
++    job.upsert_outings(
++        db,
++        [
++            outing('1', source='skitour', routes=routes),
++            outing('2', source='gulliver', routes=routes),
++        ],
++        NOW,
++    )
++    # skitour builds `https://skitour.fr/topos/12` from the id: nothing stored
++    assert stored_routes(db, '1', 'skitour') == [{'id': '12', 'title': 'Topo'}]
++    assert stored_routes(db, '2', 'gulliver') == [
++        {'id': '12', 'title': 'Topo', 'url': link}
++    ]
++
++
++def test_routes_not_read_keep_the_stored_ones_and_none_read_clears_them(db):
++    first = (HarvestedRoute(external_id='12', title='Topo'),)
++    job.upsert_outings(db, [outing('1', routes=first)], NOW)
++    # a run that did not read the routes (None, the default): the outing is
++    # updated, its routes stay
++    later = NOW + datetime.timedelta(hours=1)
++    job.upsert_outings(db, [outing('1', title='Renamed')], later)
++    assert stored_routes(db) == [{'id': '12', 'title': 'Topo'}]
++    assert outings_of(db)[0].title == 'Renamed'
++    # read, and the outing names another topo: replaced
++    other = (HarvestedRoute(external_id='13', title='Other'),)
++    job.upsert_outings(db, [outing('1', routes=other)], later)
++    assert stored_routes(db) == [{'id': '13', 'title': 'Other'}]
++    # read, none any more (the author removed the topo): cleared, not NULL
++    job.upsert_outings(db, [outing('1', routes=())], later)
++    assert stored_routes(db) == []
++    # an outing never read has NULL, not the JSON null
++    job.upsert_outings(db, [outing('2')], later)
++    assert stored_routes(db, '2') is None
++    row = db.execute(
++        select(PartnerOuting.id).where(
++            PartnerOuting.external_id == '2', PartnerOuting.routes.is_(None)
++        )
++    ).first()
++    assert row is not None
+diff --git a/c2corg_api/tests/jobs/test_partner_route_matching.py b/c2corg_api/tests/jobs/test_partner_route_matching.py
+deleted file mode 100644
+index 4eac5f4b..00000000
+--- a/c2corg_api/tests/jobs/test_partner_route_matching.py
++++ /dev/null
+@@ -1,144 +0,0 @@
+-"""Match the partner routes to the c2c summits, routes and access waypoints."""
+-
+-import pytest
+-from sqlalchemy import delete, select
+-from sqlalchemy.orm import Session
+-
+-from c2corg_api.jobs.partner_route_matching import match_routes, pick_route, similarity
+-from c2corg_api.models.document import DocumentGeometry
+-from c2corg_api.models.partner_outing import PartnerRouteDocument
+-from c2corg_api.models.route import Route, RouteLocale
+-from c2corg_api.models.waypoint import Waypoint, WaypointLocale
+-from c2corg_api.tests.jobs.test_harvest_partner_outings import outing
+-from c2corg_api.tests.jobs.test_partner_locations_e2e import mercator
+-from c2corg_api.tests.jobs.test_partner_routes import route, routes_of, store
+-
+-
+-@pytest.fixture
+-def db(db_connection):
+-    """A session whose commits and rollbacks stay in the test's transaction."""
+-    with Session(db_connection, join_transaction_mode='create_savepoint') as session:
+-        yield session
+-
+-
+-def waypoint(db, title, elevation, lon, lat, kind='summit'):
+-    x, y = mercator(lon, lat)
+-    wp = Waypoint(
+-        waypoint_type=kind,
+-        elevation=elevation,
+-        locales=[WaypointLocale(lang='fr', title=title)],
+-        geometry=DocumentGeometry(geom=f'SRID=3857;POINT({x} {y})'),
+-    )
+-    db.add(wp)
+-    db.flush()
+-    return wp.document_id
+-
+-
+-def c2c_route(db, summit_id, title, prefix='Pic Test'):
+-    r = Route(
+-        activities=['skitouring'],
+-        main_waypoint_id=summit_id,
+-        locales=[RouteLocale(lang='fr', title=title, title_prefix=prefix)],
+-    )
+-    db.add(r)
+-    db.flush()
+-    return r.document_id
+-
+-
+-def matches(db):
+-    db.expire_all()
+-    return {
+-        (m.role, m.document_id): (m.method, m.score)
+-        for m in db.scalars(select(PartnerRouteDocument))
+-    }
+-
+-
+-def test_match_the_summit_the_route_and_the_access(db):
+-    summit = waypoint(db, 'Pic Test', 2500, 6.5, 45.5)
+-    waypoint(db, 'Pic Test', 2300, 7.5, 45.5)  # same name, another altitude
+-    parking = waypoint(db, 'Parking', None, 6.4, 45.4, 'access')
+-    waypoint(db, 'Far parking', None, 6.4, 45.41, 'access')
+-    wanted = c2c_route(db, summit, 'Par le tunnel')
+-    c2c_route(db, summit, 'Face nord')
+-    store(
+-        db,
+-        [
+-            outing(
+-                '1',
+-                routes=(
+-                    route(
+-                        title='Pic Test, Par le tunnel',
+-                        summit_name='Pic Test',
+-                        elevation_max=2500,
+-                        start_lon=6.4005,
+-                        start_lat=45.4,
+-                    ),
+-                ),
+-            )
+-        ],
+-    )
+-    counts = match_routes(db)
+-    assert counts == {'summit': 1, 'route': 1, 'access': 1}
+-    found = matches(db)
+-    assert found[('summit', summit)] == ('name', None)
+-    assert found[('route', wanted)] == ('name', 1.0)
+-    assert (
+-        found[('access', parking)][0] == 'geom' and found[('access', parking)][1] < 50
+-    )
+-
+-
+-def test_the_geometry_tells_the_summits_of_a_name_apart_and_manual_stays(db):
+-    near = waypoint(db, 'Pic Test', None, 6.5, 45.5)
+-    far = waypoint(db, 'Pic Test', None, 7.5, 45.5)
+-    store(
+-        db,
+-        [
+-            outing(
+-                '1',
+-                routes=(
+-                    route('a', summit_name='Pic Test', lon=6.5004, lat=45.5),
+-                    route('b', summit_name='Pic Test'),
+-                ),
+-            )
+-        ],
+-    )
+-    match_routes(db)
+-    # by name alone, two summits are no match; by name and place, one is
+-    assert [(k, v[0]) for k, v in matches(db).items()] == [
+-        (('summit', near), 'name_geom')
+-    ]
+-    a = routes_of(db)['a']
+-    db.execute(delete(PartnerRouteDocument))
+-    db.add(
+-        PartnerRouteDocument(
+-            route_id=a.id, role='summit', document_id=far, method='manual'
+-        )
+-    )
+-    db.flush()
+-    match_routes(db, [a.id])
+-    assert set(matches(db)) == {('summit', far)}  # the matcher replaced nothing
+-    assert matches(db)[('summit', far)][0] == 'manual'
+-
+-
+-def test_titles():
+-    assert (
+-        similarity(
+-            'Roc Rouge, De St François Longchamp', 'Roc Rouge De St Francois Longchamp'
+-        )
+-        == 1
+-    )
+-    assert similarity('', 'x') == 0
+-    rows = [
+-        {
+-            'document_id': d,
+-            'activities': ['skitouring'],
+-            'title': t,
+-            'title_prefix': 'Pic',
+-        }
+-        for d, t in ((1, 'Par le tunnel'), (2, 'Par le tunnel est'), (3, 'Face nord'))
+-    ]
+-    assert pick_route('Pic, Face nord', ['skitouring'], rows) == (3, 1.0)
+-    assert pick_route('Pic, Face nord', ['hiking'], rows) is None  # no common activity
+-    assert pick_route('Pic, Autre', ['skitouring'], rows) is None  # too different
+-    twin = [*rows[:1], {**rows[0], 'document_id': 5}]
+-    assert pick_route('Pic, Par le tunnel', ['skitouring'], twin) is None
+diff --git a/c2corg_api/tests/jobs/test_partner_routes.py b/c2corg_api/tests/jobs/test_partner_routes.py
+deleted file mode 100644
+index c5fd805a..00000000
+--- a/c2corg_api/tests/jobs/test_partner_routes.py
++++ /dev/null
+@@ -1,302 +0,0 @@
+-"""The routes of the partner outings: `partner_routes`, their links, their matches."""
+-
+-import datetime
+-
+-import pytest
+-from sqlalchemy import delete, func, select
+-from sqlalchemy.orm import Session
+-
+-from c2corg_api.jobs import harvest_partner_outings as job
+-from c2corg_api.jobs.partner_routes import upsert_routes
+-from c2corg_api.models.area import Area
+-from c2corg_api.models.document import DocumentGeometry, DocumentLocale
+-from c2corg_api.models.partner_outing import (
+-    PartnerOuting,
+-    PartnerOutingRoute,
+-    PartnerRoute,
+-)
+-from c2corg_api.partners import normalise
+-from c2corg_api.partners.adapter import SourceBlocked, SourceDown
+-from c2corg_api.partners.model import FetchResult, HarvestedRoute
+-from c2corg_api.partners.transport import HttpResponse
+-from c2corg_api.tests.jobs.test_harvest_partner_outings import (
+-    NOW,
+-    SETTINGS,
+-    make_adapter,
+-    only,
+-    outing,
+-    run,
+-    source_row,
+-)
+-from c2corg_api.tests.jobs.test_partner_locations_e2e import box
+-
+-
+-@pytest.fixture
+-def db(db_connection):
+-    """A session whose commits and rollbacks stay in the test's transaction."""
+-    with Session(db_connection, join_transaction_mode='create_savepoint') as session:
+-        yield session
+-
+-
+-def route(external_id='r1', title='Summit, North face', **kwargs):
+-    return HarvestedRoute(external_id=external_id, title=title, **kwargs)
+-
+-
+-def store(db, outings, now=NOW):
+-    job.upsert_outings(db, outings, now)
+-    ids = upsert_routes(db, outings, now)
+-    db.flush()
+-    return ids
+-
+-
+-def routes_of(db, source='fake'):
+-    db.expire_all()
+-    return {
+-        r.external_id: r
+-        for r in db.scalars(select(PartnerRoute).where(PartnerRoute.source == source))
+-    }
+-
+-
+-def links(db, source='fake'):
+-    """Return {outing external id: [route external ids, by position]}."""
+-    rows = db.execute(
+-        select(PartnerOuting.external_id, PartnerRoute.external_id)
+-        .join(PartnerOutingRoute, PartnerOutingRoute.outing_id == PartnerOuting.id)
+-        .join(PartnerRoute, PartnerRoute.id == PartnerOutingRoute.route_id)
+-        .where(PartnerOuting.source == source)
+-        .order_by(PartnerOuting.external_id, PartnerOutingRoute.position)
+-    )
+-    result = {}
+-    for outing_id, route_id in rows:
+-        result.setdefault(outing_id, []).append(route_id)
+-    return result
+-
+-
+-def test_outings_share_a_route_and_merge_what_they_know(db):
+-    ids = store(
+-        db,
+-        [
+-            outing('1', routes=(route(url='https://fake.example/r/1', lang='fr'),)),
+-            outing(
+-                '2', activities=('hiking',), routes=(route('b'), route(), route('b'))
+-            ),
+-            outing('3'),  # no route
+-        ],
+-    )
+-    assert len(ids) == 2
+-    assert links(db) == {'1': ['r1'], '2': ['b', 'r1']}
+-    row = routes_of(db)['r1']
+-    # the title of the first sighting, the fields it lacks from the next ones
+-    assert (row.title, row.url, row.lang) == (
+-        'Summit, North face',
+-        'https://fake.example/r/1',
+-        'fr',
+-    )
+-    assert set(row.activities) == {'hiking', 'skitouring'}
+-
+-
+-def test_reupsert_keeps_what_the_new_sighting_lacks(db):
+-    full = route(
+-        url='https://fake.example/r/1',
+-        summit_name='Summit',
+-        elevation_max=3001,
+-        lon=6.5,
+-        lat=45.5,
+-        start_lon=6.4,
+-        start_lat=45.4,
+-        lang='fr',
+-    )
+-    store(db, [outing('1', routes=(full,))])
+-    first = routes_of(db)['r1']
+-    first_id, first_seen = first.id, first.first_seen_at
+-    later = NOW + datetime.timedelta(hours=1)
+-    store(
+-        db,
+-        [outing('2', activities=('hiking',), routes=(route(title='Renamed'),))],
+-        later,
+-    )
+-    row = routes_of(db)['r1']
+-    assert (row.id, row.first_seen_at, row.fetched_at) == (first_id, first_seen, later)
+-    assert (row.title, row.url, row.summit_name, row.elevation_max, row.lang) == (
+-        'Renamed',
+-        'https://fake.example/r/1',
+-        'Summit',
+-        3001,
+-        'fr',
+-    )
+-    assert row.geom_quality == 'summit'
+-    assert set(row.activities) == {'hiking', 'skitouring'}
+-    points = db.execute(
+-        select(
+-            func.ST_X(func.ST_Transform(PartnerRoute.geom, 4326)),
+-            func.ST_X(func.ST_Transform(PartnerRoute.start_geom, 4326)),
+-        ).where(PartnerRoute.id == first_id)
+-    ).one()
+-    assert [round(x, 3) for x in points] == [6.5, 6.4]
+-    assert links(db) == {'1': ['r1'], '2': ['r1']}
+-
+-
+-def test_links_follow_the_routes_of_the_outing_and_routes_are_kept(db):
+-    store(db, [outing('1', routes=(route('a'), route('b')))])
+-    store(db, [outing('1', routes=(route('c'),))])  # replaced
+-    store(db, [outing('1')])  # names none this run: kept
+-    assert links(db) == {'1': ['c']}
+-    # never purged: not with their outing, not with the retention of the outings
+-    db.execute(delete(PartnerOuting))
+-    job.purge_partner_outings(db, NOW, 1)
+-    assert links(db) == {} and set(routes_of(db)) == {'a', 'b', 'c'}
+-
+-
+-def test_same_route_id_in_two_sources_and_batches(db, monkeypatch):
+-    monkeypatch.setattr('c2corg_api.jobs.partner_routes.BATCH_SIZE', 2)
+-    store(
+-        db,
+-        [
+-            outing(str(i), source=s, routes=(route(f'r{i}'), route()))
+-            for i in range(3)
+-            for s in ('one', 'two')
+-        ],
+-    )
+-    assert set(routes_of(db, 'one')) == {'r0', 'r1', 'r2'}
+-    assert links(db, 'two')['2'] == ['r2', 'r1']
+-    assert upsert_routes(db, [outing('x')], NOW) == [] == upsert_routes(db, [], NOW)
+-
+-
+-def test_the_run_stores_the_routes_and_their_areas(db):
+-    area = Area(area_type='range', locales=[DocumentLocale(lang='fr', title='Zone')])
+-    area.geometry = DocumentGeometry(geom_detail=box(6.4, 45.4, 6.6, 45.6))
+-    db.add(area)
+-    db.flush()
+-
+-    def fetch(ctx):
+-        return FetchResult(
+-            outings=[
+-                outing('1', routes=(route(lon=6.5, lat=45.5),)),
+-                outing(
+-                    '2',
+-                    routes=(route('r2', start_lon=6.5, start_lat=45.5), route('r3')),
+-                ),
+-            ]
+-        )
+-
+-    run(db, make_adapter(fetch=fetch))
+-    assert source_row(db).status == 'ok'
+-    assert links(db) == {'1': ['r1'], '2': ['r2', 'r3']}
+-    rows = routes_of(db)
+-    # the area of the summit, else of the start; none without a point
+-    assert [rows[i].area_ids for i in ('r1', 'r2', 'r3')] == [
+-        [area.document_id]
+-    ] * 2 + [[]]
+-
+-
+-@pytest.mark.parametrize(
+-    ('args', 'kwargs', 'expected'),
+-    [
+-        ((' 12 ', '<b>Pic</b>  Nord'), {'url': ''}, ('12', 'Pic Nord', 'none', None)),
+-        ((None, 'Pic'), {}, None),
+-        (('12', ' '), {}, None),
+-        (('x' * 129, 'Pic'), {}, None),
+-        (
+-            ('1', 'Pic'),
+-            {'elevation_max': '9500', 'lon': 0, 'lat': 0},
+-            ('1', 'Pic', 'none', None),
+-        ),
+-        (
+-            ('1', 'Pic'),
+-            {'elevation_max': '2500', 'lon': 6.5, 'lat': 45.5},
+-            ('1', 'Pic', 'summit', 2500),
+-        ),
+-    ],
+-)
+-def test_normalise_route(args, kwargs, expected):
+-    found = normalise.route(*args, **kwargs)
+-    if expected is None:
+-        assert found is None
+-    else:
+-        assert (
+-            found.external_id,
+-            found.title,
+-            found.geom_quality,
+-            found.elevation_max,
+-        ) == expected
+-
+-
+-def test_fixture_mode_with_the_real_adapters_stores_their_routes(db, monkeypatch):
+-    monkeypatch.setattr(job, 'INITIAL_DAYS', 365)
+-    names = ('skitour', 'gulliver', 'bivouak', 'gipfelbuch')
+-    job.harvest_partner_outings(
+-        {**SETTINGS, **only(*names), 'partners.transport': 'fixtures'}, now=NOW
+-    )
+-    # (outings linked to a route, routes): the recordings carry few topos
+-    assert {n: (len(links(db, n)), len(routes_of(db, n))) for n in names} == {
+-        'skitour': (5, 7),
+-        'gulliver': (len(links(db, 'gulliver')), len(routes_of(db, 'gulliver'))),
+-        'bivouak': (2, 2),
+-        'gipfelbuch': (4, 4),
+-    }
+-    assert links(db, 'skitour')['188886'] == ['198', '812', '9136']
+-    assert routes_of(db, 'skitour')['215'].activities == ['skitouring']
+-    # the details phase read the recorded page of one route of each source
+-    bivouak = routes_of(db, 'bivouak')['4653']
+-    assert (bivouak.details_status, bivouak.elevation_max) == ('ok', 1410)
+-    assert routes_of(db, 'gipfelbuch')['4634'].details_status == 'ok'
+-
+-
+-def test_route_details_phase_reads_a_few_pages_and_retries(db):
+-    from c2corg_api.jobs.partner_route_details import (
+-        details_transport,
+-        harvest_route_details,
+-        per_run,
+-    )
+-    from c2corg_api.partners.sources.bivouak import BivouakAdapter
+-    from c2corg_api.partners.sources.gipfelbuch import GipfelbuchAdapter
+-    from c2corg_api.partners.sources.gulliver import GulliverAdapter
+-
+-    settings = {'partners.transport': 'http', 'partners.route_details_per_run': '5'}
+-    assert per_run(settings, GipfelbuchAdapter) == 5
+-    assert per_run(settings, BivouakAdapter) == 2  # the site asks for 10 s
+-    assert per_run({'partners.route_details_per_run': '0'}, GipfelbuchAdapter) == 0
+-    assert details_transport(GulliverAdapter, settings) is None  # no page to read
+-
+-    class Pages:
+-        rate = type('Rate', (), {'max_requests_per_run': 2})()
+-
+-        def __init__(self, answers):
+-            self.answers, self.urls = answers, []
+-
+-        def get(self, url):
+-            self.urls.append(url)
+-            status, body = self.answers.pop(0)
+-            return HttpResponse(status, {}, body.encode(), url)
+-
+-    page = '<div id="map-container-inner" data-lat="46.5" data-lon="8.25"></div>'
+-    url = 'https://www.gipfelbuch.ch/routen/{}-x'
+-    routes = [
+-        route(str(i), 'Summit: Way', url=url.format(i), summit_name='Old')
+-        for i in (1, 2, 3)
+-    ] + [route('name:summit|1|way', 'No id')]
+-    store(db, [outing('1', source='gipfelbuch', routes=tuple(routes))])
+-    pages = Pages([(200, page), (404, '')])
+-    counts, read = harvest_route_details(db, GipfelbuchAdapter, pages, NOW)
+-    # two pages a run, the routes with an id of the site only
+-    assert counts == {'ok': 1, 'failed': 0, 'invalid': 1} and len(read) == 1
+-    rows = routes_of(db, 'gipfelbuch')
+-    assert (rows['1'].details_status, rows['1'].geom_quality) == ('ok', 'summit')
+-    assert rows['2'].details_status == 'invalid'
+-    assert rows['3'].details_status is None and rows['name:summit|1|way'].url is None
+-    # a failing site: tried again later, a block stops the phase
+-    for hours, error in ((0, SourceDown('503')), (3, SourceBlocked('403'))):
+-        pages = Pages([])
+-        pages.get = lambda u, error=error: (_ for _ in ()).throw(error)
+-        counts, _ = harvest_route_details(
+-            db, GipfelbuchAdapter, pages, NOW + datetime.timedelta(hours=hours)
+-        )
+-        assert counts['failed'] == 1  # stopped at the first
+-    assert routes_of(db, 'gipfelbuch')['3'].details_status == 'failed'
+-    later = NOW + datetime.timedelta(hours=10)
+-    assert (
+-        harvest_route_details(db, GipfelbuchAdapter, Pages([(200, page)]), later)[0][
+-            'ok'
+-        ]
+-        == 1
+-    )
+diff --git a/c2corg_api/tests/partners/fixtures/bivouak_route_details/manifest.json b/c2corg_api/tests/partners/fixtures/bivouak_route_details/manifest.json
+deleted file mode 100644
+index dc1ef960..00000000
+--- a/c2corg_api/tests/partners/fixtures/bivouak_route_details/manifest.json
++++ /dev/null
+@@ -1,14 +0,0 @@
+-{
+-  "source": "bivouak_route_details",
+-  "recorded_at": "2026-12-08",
+-  "synthetic": false,
+-  "note": "The topo page of the walk 'Mont Revard' (topo 4653), trimmed to the Sommet and Altitude of its list (`dl dt`), for the route details phase.",
+-  "entries": [
+-    {
+-      "url": "https://www.bivouak.net/topos/topo-4653-mont-revard-par-golet-pierre-retour-par-cremaillere-sport-2.html",
+-      "status": 200,
+-      "content_type": "text/html; charset=UTF-8",
+-      "file": "topo_4653_mont_revard.html"
+-    }
+-  ]
+-}
+diff --git a/c2corg_api/tests/partners/fixtures/bivouak_route_details/topo_4653_mont_revard.html b/c2corg_api/tests/partners/fixtures/bivouak_route_details/topo_4653_mont_revard.html
+deleted file mode 100644
+index 8e9d6124..00000000
+--- a/c2corg_api/tests/partners/fixtures/bivouak_route_details/topo_4653_mont_revard.html
++++ /dev/null
+@@ -1,22 +0,0 @@
+-<!doctype html>
+-<meta charset="utf-8">
+-<html>
+- <body>
+-<dl>
+- <dt>
+-  Sommet
+- </dt>
+- <dd>
+-  <a href="../topos/sommet-4620-mont-revard.html">
+-   Mont Revard
+-  </a>
+- </dd>
+- <dt>
+-  Altitude
+- </dt>
+- <dd>
+-  1410 m
+- </dd>
+-</dl>
+- </body>
+-</html>
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch_route_details/4634.html b/c2corg_api/tests/partners/fixtures/gipfelbuch_route_details/4634.html
+deleted file mode 100644
+index cadfedb9..00000000
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch_route_details/4634.html
++++ /dev/null
+@@ -1,8 +0,0 @@
+-<!doctype html>
+-<meta charset="utf-8">
+-<html>
+- <body>
+-  <div data-gps="1" data-lat="47.4517" data-lon="10.1592" data-zoom="15" id="map-container-inner">
+-  </div>
+- </body>
+-</html>
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch_route_details/manifest.json b/c2corg_api/tests/partners/fixtures/gipfelbuch_route_details/manifest.json
+deleted file mode 100644
+index be1d100a..00000000
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch_route_details/manifest.json
++++ /dev/null
+@@ -1,14 +0,0 @@
+-{
+-  "source": "gipfelbuch_route_details",
+-  "recorded_at": "2026-12-08",
+-  "synthetic": false,
+-  "note": "The page of the route 4634 (Riedbergerhorn, von Grasgehren), trimmed to its map (`#map-container-inner`), for the route details phase.",
+-  "entries": [
+-    {
+-      "url": "https://www.gipfelbuch.ch/routen/4634-riedbergerhorn-1787m-von-grasgehren",
+-      "status": 200,
+-      "content_type": "text/html; charset=UTF-8",
+-      "file": "4634.html"
+-    }
+-  ]
+-}
+diff --git a/c2corg_api/tests/partners/test_bivouak.py b/c2corg_api/tests/partners/test_bivouak.py
+index 9598f6b7..2972cdf8 100644
+--- a/c2corg_api/tests/partners/test_bivouak.py
++++ b/c2corg_api/tests/partners/test_bivouak.py
+@@ -221,18 +221,11 @@ def test_located_ski_outing():
+         geom_quality='summit',
+         summit_name='Vallée Blanche',
+         country='FR',
+-        # the topo of the breadcrumb, located at the summit (the map centre)
++        # the topo of the breadcrumb (its page is built from its id)
+         routes=(
+             HarvestedRoute(
+                 external_id='73',
+                 title="Vallée Blanche - Depuis l'Aiguille du Midi.",
+-                url='https://www.bivouak.net/topos/'
+-                'topo-73-vallee-blanche-depuis-aiguille-midi-sport-1.html',
+-                summit_name='Vallée Blanche',
+-                lon=6.896746,
+-                lat=45.873075,
+-                lang='fr',
+-                geom_quality='summit',
+             ),
+         ),
+     )
+@@ -911,15 +904,25 @@ def test_extract_detail():
+ 
+ def test_routes_of_the_fixtures():
+     outings = by_id(run()[0])
+-    routes = {i: [r.external_id for r in o.routes] for i, o in outings.items()}
++    routes = {i: [r.external_id for r in o.routes or ()] for i, o in outings.items()}
+     assert {i: r for i, r in routes.items() if r} == {
+         '30061': ['73'],
+         '30885': ['4653'],
+         '30888': ['6834'],  # no map: no position
+     }
+-    assert outings['30888'].routes[0].lon is None
+-    walk = outings['30885'].routes[0]
+-    assert (walk.lon, walk.lat, walk.geom_quality) == (5.9743, 45.6815, 'summit')
++    assert outings['30888'].routes[0].url is None
++    # an outing whose detail page was not read (over the lookup cap) says nothing
++    # of its routes (None: the stored ones are kept); one that was read without a
++    # topo has none (())
++    assert {i for i, o in outings.items() if o.routes is None} == {'30871', '30884'}
++    assert outings['30886'].routes == ()
++
++
++def test_route_url_is_built_from_the_id():
++    # no request: the slug of the page is ignored by the site
++    assert (
++        BivouakAdapter.route_url('73') == 'https://www.bivouak.net/topos/topo-73.html'
++    )
+ 
+ 
+ def test_extract_detail_topo():
+@@ -928,11 +931,7 @@ def test_extract_detail_topo():
+         '</li><li><a href="../topos/topo-73-un-sommet-par-ici-sport-1.html">'
+         'Par ici.</a></li></ol>'
+     )
+-    assert detail['topo'] == {
+-        'id': '73',
+-        'title': 'Par ici.',
+-        'url': 'https://www.bivouak.net/topos/topo-73-un-sommet-par-ici-sport-1.html',
+-    }
++    assert detail['topo'] == {'id': '73', 'title': 'Par ici.'}
+     assert bivouak._route(detail).title == 'Un Sommet - Par ici.'
+     # a link without an id, or without a text, is no topo; the details cached
+     # before the topos were read have no `topo`
+@@ -947,12 +946,3 @@ def test_extract_detail_topo():
+             is None
+         )
+     assert bivouak._route({'lat': 45.5, 'lng': 6.5, 'summit': 'S'}) is None
+-
+-
+-def test_route_details_of_the_recorded_topo_page():
+-    page = (FIXTURES / 'bivouak_route_details/topo_4653_mont_revard.html').read_text()
+-    assert BivouakAdapter.parse_route_details(page) == {
+-        'elevation_max': 1410,
+-        'summit_name': 'Mont Revard',
+-    }
+-    assert BivouakAdapter.parse_route_details('<p>no list</p>') is None
+diff --git a/c2corg_api/tests/partners/test_gipfelbuch.py b/c2corg_api/tests/partners/test_gipfelbuch.py
+index 1d92767d..6503a4e9 100644
+--- a/c2corg_api/tests/partners/test_gipfelbuch.py
++++ b/c2corg_api/tests/partners/test_gipfelbuch.py
+@@ -170,15 +170,10 @@ def test_fixture_outings():
+         geom_quality='summit',
+         routes=(
+             HarvestedRoute(
+-                external_id='4634',
++                external_id='name:riedbergerhorn|1787|von grasgehren',
+                 title='Riedbergerhorn: von Grasgehren',
++                # the page read for the summit is about this route
+                 url='https://www.gipfelbuch.ch/routen/4634-riedbergerhorn-1787m-von-grasgehren',
+-                summit_name='Riedbergerhorn',
+-                elevation_max=1787,
+-                lon=10.1592,
+-                lat=47.4517,
+-                lang='de',
+-                geom_quality='summit',
+             ),
+         ),
+     )
+@@ -195,13 +190,12 @@ def test_fixture_outings():
+             'name': 'von Grasgehren',
+         },
+     }
+-    # the route named in the listing, found on the page read for its summit:
+-    # the id of the site; the other cards name none
++    # the route named in the listing, keyed by its names; the other cards name none
+     ids = {o.external_id: [r.external_id for r in o.routes] for o in result.outings}
+     assert {i: r for i, r in ids.items() if r} == {
+-        '2355428': ['4634'],
+-        '2355522': ['20588'],
+-        '2355569': ['23694'],
++        '2355428': ['name:riedbergerhorn|1787|von grasgehren'],
++        '2355522': ['name:pyramidenspitze|1998|normalweg uber steingrube'],
++        '2355569': ['name:furggelenstock|1656|von brunni uber den nordgrat'],
+     }
+ 
+ 
+@@ -213,12 +207,17 @@ def test_route_of_a_card():
+         'name:gipfel|2000|nordflanke',
+         None,
+     )
+-    assert second.routes == ()
+-    # the page read for the summit is about the same route: its id
++    assert second.routes == ()  # the listing is read: none
++    # the page read for the summit is about the same route: the key does not
++    # change, the page link is kept
+     result, _, _ = run(Canned(page(card('1', route='nordflanke')), MAP + ROUTE_MAP))
+     route = result.outings[0].routes[0]
+-    assert (route.external_id, route.title) == ('21390', 'Gipfel: nordflanke')
+-    # ... or about another one of the summit: the names
++    assert (route.external_id, route.title, route.url) == (
++        'name:gipfel|2000|nordflanke',
++        'Gipfel: nordflanke',
++        'https://www.gipfelbuch.ch/routen/21390-gipfel-2000m-nordflanke',
++    )
++    # ... or about another one of the summit: no link
+     result, _, _ = run(Canned(page(card('1', route='Südgrat')), MAP + ROUTE_MAP))
+     route = result.outings[0].routes[0]
+     assert (route.external_id, route.url) == ('name:gipfel|2000|sudgrat', None)
+@@ -575,15 +574,10 @@ def test_fixture_directory_is_a_real_recording():
+     assert len(manifest['entries']) == 1 + DETAIL_FIXTURES
+ 
+ 
+-def test_route_details_of_the_recorded_route_page():
+-    page = (FIXTURES / 'gipfelbuch_route_details/4634.html').read_text()
+-    assert GipfelbuchAdapter.parse_route_details(page) == {
+-        'lon': 10.1592,
+-        'lat': 47.4517,
+-    }
+-    assert GipfelbuchAdapter.parse_route_details('<p>no map</p>') is None
+-    # only the routes with the id of the site have a page
+-    assert GipfelbuchAdapter.route_details_url('4634', 'https://x/routen/4634-a') == (
+-        'https://x/routen/4634-a'
++def test_route_url_only_for_a_numeric_id():
++    # the routes are keyed by their names: their page is the one stored with the
++    # outing; a numeric id (a page link without its slug) has one built
++    assert (
++        GipfelbuchAdapter.route_url('4634') == 'https://www.gipfelbuch.ch/routen/4634'
+     )
+-    assert GipfelbuchAdapter.route_details_url('name:a|1|b', None) is None
++    assert GipfelbuchAdapter.route_url('name:gipfel|2000|nordflanke') is None
+diff --git a/c2corg_api/tests/partners/test_gulliver.py b/c2corg_api/tests/partners/test_gulliver.py
+index d3e509c4..d02f7d30 100644
+--- a/c2corg_api/tests/partners/test_gulliver.py
++++ b/c2corg_api/tests/partners/test_gulliver.py
+@@ -217,16 +217,12 @@ def test_skimo_outing_with_coordinates_and_grade():
+         lon=7.432798186508176,
+         lat=45.4089357705333,
+         geom_quality='start',
+-        # the route of the report (`comment_post_ID`): its start is the point
++        # the route of the report (`comment_post_ID`)
+         routes=(
+             HarvestedRoute(
+                 external_id='10191',
+                 title='Cialma (la) o Punta Cia da Carello',
+                 url='https://www.gulliver.it/itinerari/cialma-la-o-punta-cia-da-carello/',
+-                elevation_max=2196,
+-                start_lon=7.432798186508176,
+-                start_lat=45.4089357705333,
+-                lang='it',
+             ),
+         ),
+     )
+@@ -577,16 +573,17 @@ def test_routes_of_the_fixtures():
+     for o in outings:
+         route = o.routes[0]
+         assert route.url and o.url.startswith(route.url)
+-        # the position is the start of the route, never its summit
+-        assert (route.lon, route.lat) == (None, None)
+-        assert (route.start_lon, route.start_lat) == (
+-            (o.lon, o.lat) if o.geom_quality == 'start' else (None, None)
+-        )
+ 
+ 
+-def test_route_url():
++def test_route_url_cannot_be_built_from_the_id():
++    # a WordPress post id: the page is the one derived from the link of a report,
++    # stored with the outing
++    assert gulliver.GulliverAdapter.route_url('10191') is None
++
++
++def test_route_page():
+     assert (
+-        gulliver.route_url(
++        gulliver.route_page(
+             'https://www.gulliver.it/itinerari/cima-bianca/2026/11/26/350636/'
+         )
+         == 'https://www.gulliver.it/itinerari/cima-bianca/'
+@@ -597,4 +594,4 @@ def test_route_url():
+         'https://example.org/itinerari/cima-bianca/2026/11/26/350636/',
+         None,
+     ):
+-        assert gulliver.route_url(link) is None
++        assert gulliver.route_page(link) is None
+diff --git a/c2corg_api/tests/partners/test_skitour.py b/c2corg_api/tests/partners/test_skitour.py
+index 741e7a16..558f4955 100644
+--- a/c2corg_api/tests/partners/test_skitour.py
++++ b/c2corg_api/tests/partners/test_skitour.py
+@@ -190,6 +190,7 @@ def test_full_outing_with_summit_geometry(result):
+         author='montagnard38',
+         author_url=None,
+         lang='fr',
++        routes=(),
+         region='Vanoise',
+         country='FR',
+         summit_name='Pointe de la Sana',
+@@ -235,6 +236,7 @@ def test_outing_without_rating_massif_or_summits(result):
+         activities=('skitouring',),
+         author='lea.ski',
+         lang='fr',
++        routes=(),
+     )
+     assert o.geom_quality == 'none'
+     assert (o.lon, o.lat) == (None, None)
+@@ -639,16 +641,10 @@ def test_real_outing_with_a_summit(real):
+         lon=6.3402,
+         lat=45.435,
+         geom_quality='summit',
+-        # one topo: the start of the outing is the start of the route
++        # one topo (its page is built from its id: `route_url`)
+         routes=(
+             HarvestedRoute(
+-                external_id='565',
+-                title='Roc Rouge, De St François Longchamp',
+-                url='https://skitour.fr/topos/565',
+-                summit_name='Roc Rouge',
+-                start_lon=6.3596,
+-                start_lat=45.423,
+-                lang='fr',
++                external_id='565', title='Roc Rouge, De St François Longchamp'
+             ),
+         ),
+     )
+@@ -663,9 +659,14 @@ def test_real_routes(real):
+         '188893': ['42', '215'],
+         '188899': ['565'],
+     }
+-    several = by_id(real)['188886'].routes
+-    assert all((r.start_lon, r.start_lat) == (None, None) for r in several)
+-    assert by_id(real)['188874'].routes[0].summit_name is None  # no comma in its name
++    # the listing is read every run: an outing without a topo has none, not "unknown"
++    assert by_id(real)['188898'].routes == ()
++    assert all(o.routes is not None for o in real.outings)
++    assert all(r.url is None for o in real.outings for r in o.routes)
++
++
++def test_route_url_is_built_from_the_id():
++    assert SkitourAdapter.route_url('565') == 'https://skitour.fr/topos/565'
+ 
+ 
+ def test_routes_of_odd_topos():
+@@ -679,9 +680,7 @@ def test_routes_of_odd_topos():
+             'not a topo',
+         ]
+     )
+-    assert [(r.external_id, r.title, r.summit_name) for r in routes] == [
+-        ('12', 'Pic & Col, Nord', 'Pic & Col')
+-    ]
++    assert [(r.external_id, r.title) for r in routes] == [('12', 'Pic & Col, Nord')]
+     assert skitour._routes(None) == () == skitour._routes({'id': '1'})
+ 
+ 
+diff --git a/c2corg_api/tests/views/test_partner_outings.py b/c2corg_api/tests/views/test_partner_outings.py
+index a9eb05e7..6680d381 100644
+--- a/c2corg_api/tests/views/test_partner_outings.py
++++ b/c2corg_api/tests/views/test_partner_outings.py
+@@ -10,13 +10,7 @@ from c2corg_api.models.area_association import AreaAssociation
+ from c2corg_api.models.association import Association
+ from c2corg_api.models.document import DocumentGeometry, DocumentLocale
+ from c2corg_api.models.outing import Outing, OutingLocale
+-from c2corg_api.models.partner_outing import (
+-    PartnerOuting,
+-    PartnerOutingRoute,
+-    PartnerRoute,
+-    PartnerRouteDocument,
+-    PartnerSource,
+-)
++from c2corg_api.models.partner_outing import PartnerOuting, PartnerSource
+ from c2corg_api.models.route import Route, RouteLocale
+ from c2corg_api.models.user import User
+ from c2corg_api.models.waypoint import Waypoint, WaypointLocale
+@@ -856,7 +850,6 @@ class TestRequest:
+             ('limit', 'x'),
+             ('offset', '-1'),
+             ('offset', 'x'),
+-            ('r', '0'),
+             ('w', 'x'),
+         ],
+     )
+@@ -910,7 +903,7 @@ class TestSql:
+ 
+ 
+ class TestRoutes:
+-    """The routes of the outings, the filters `r` and `w`, GET /partner-routes."""
++    """The routes of the outings: the copy each outing keeps, both sides alike."""
+ 
+     @pytest.fixture
+     def routes(self, data, session):
+@@ -936,145 +929,77 @@ class TestRoutes:
+                 child_document_type='o',
+             )
+         )
+-        main = PartnerRoute(
+-            source='skitour',
+-            external_id='12',
+-            title='Etendard, Combe NE',
+-            url='https://skitour.example/topos/12',
+-            summit_name='Etendard',
+-            lang='fr',
+-            activities=['skitouring'],
+-            geom='SRID=3857;POINT(110 110)',
+-            geom_quality='summit',
+-            area_ids=[data.area_range],
+-        )
+-        other = PartnerRoute(
+-            source='gulliver',
+-            external_id='13',
+-            title='Col',
+-            activities=['hiking'],
+-            start_geom='SRID=3857;POINT(9000 9000)',
+-        )
+-        session.add_all([main, other])
+-        session.flush()
+-        ids = {
+-            (o.source, o.external_id): o.id for o in session.query(PartnerOuting).all()
++        outings = {
++            (o.source, o.external_id): o for o in session.query(PartnerOuting).all()
+         }
+-        session.add_all(
+-            [
+-                PartnerOutingRoute(
+-                    outing_id=ids['skitour', 'ext1'], route_id=other.id, position=1
+-                ),
+-                PartnerOutingRoute(outing_id=ids['skitour', 'ext1'], route_id=main.id),
+-                PartnerOutingRoute(outing_id=ids['skitour', 'ext2'], route_id=main.id),
+-                PartnerRouteDocument(
+-                    route_id=main.id,
+-                    role='route',
+-                    document_id=c2c_route.document_id,
+-                    method='name',
+-                    score=1,
+-                ),
+-                PartnerRouteDocument(
+-                    route_id=main.id,
+-                    role='summit',
+-                    document_id=summit.document_id,
+-                    method='name',
+-                ),
+-            ]
+-        )
++        # skitour and gulliver: a built link (nothing stored), a stored one
++        outings['skitour', 'ext1'].routes = [
++            {'id': '12', 'title': 'Etendard, Combe NE'},
++            {'id': '13', 'title': 'Col, Nord'},
++        ]
++        outings['skitour', 'ext2'].routes = []
++        outings['gulliver', 'g1'].routes = [
++            {
++                'id': '10191',
++                'title': 'Cialma',
++                'url': 'https://gulliver.example/itinerari/cialma/',
++            }
++        ]
++        outings['gulliver', 'g2'].routes = [{'id': '77', 'title': 'No page'}]
+         session.flush()
+         return {'route': c2c_route.document_id, 'summit': summit.document_id}
+ 
+     def test_both_sides_give_their_routes_the_same_way(self, client, data, routes):
+         items = {i['id']: i for i in listing(client).json['items']}
+-        main = {
+-            'id': 'skitour:12',
+-            'source': 'skitour',
+-            'document_id': routes['route'],  # the c2c route it matches
+-            'url': 'https://skitour.example/topos/12',
+-            'title': 'Etendard, Combe NE',
+-            'summit_name': 'Etendard',
+-            'lang': 'fr',
+-        }
+-        other = {**main, 'id': 'gulliver:13', 'source': 'gulliver', 'url': None}
+-        other.update(document_id=None, title='Col', summit_name=None, lang=None)
+-        assert items['skitour:ext1']['routes'] == [main, other]
+-        assert items['skitour:ext2']['routes'] == [main]
+-        assert items['gulliver:g1']['routes'] == []
++        # skitour builds the link of a topo from its id; the order is the stored one
++        assert items['skitour:ext1']['routes'] == [
++            {
++                'id': 'skitour:12',
++                'source': 'skitour',
++                'url': 'https://skitour.fr/topos/12',
++                'title': 'Etendard, Combe NE',
++            },
++            {
++                'id': 'skitour:13',
++                'source': 'skitour',
++                'url': 'https://skitour.fr/topos/13',
++                'title': 'Col, Nord',
++            },
++        ]
++        assert items['skitour:ext2']['routes'] == []  # read: none
++        # gulliver cannot build it: the link stored with the entry
++        assert items['gulliver:g1']['routes'] == [
++            {
++                'id': 'gulliver:10191',
++                'source': 'gulliver',
++                'url': 'https://gulliver.example/itinerari/cialma/',
++                'title': 'Cialma',
++            }
++        ]
++        # neither built nor stored: null
++        assert items['gulliver:g2']['routes'][0]['url'] is None
+         assert items[c2c_id(data.c1)]['routes'] == [
+             {
+                 'id': f'c2c:{routes["route"]}',
+                 'source': 'c2c',
+-                'document_id': routes['route'],
+                 'url': None,
+                 'title': 'Combe NE',
+-                'summit_name': 'Etendard',
+-                'lang': 'fr',
+             }
+         ]
++        assert items[c2c_id(data.c2)]['routes'] == []
+ 
+-    @pytest.mark.parametrize('name', ['route', 'summit'])
+-    def test_filter_by_c2c_route_or_waypoint(self, client, data, routes, name):
+-        # the partner outings of the routes matched to it, the c2c outings of it
+-        # (the summit: of its routes)
+-        param = {'route': 'r', 'summit': 'w'}[name]
+-        response = listing(client, **{param: routes[name]})
+-        assert set(ids(response)) == {
+-            c2c_id(data.c1),
+-            'skitour:ext1',
+-            'skitour:ext2',
+-        }
+-        assert listing(client, **{param: routes[name] + 1000}).json['total'] == 0
+-
+-    def test_listing(self, client, data, routes):
+-        items = client.get('/partner-routes', status=200).json['items']
+-        # the latest outing first (both on the 22nd), then by source
+-        assert [i['id'] for i in items] == ['gulliver:13', 'skitour:12']
+-        main = items[1]
+-        assert (main['outing_count'], main['last_outing_date']) == (2, '2026-11-22')
+-        assert main['document_id'] == routes['route']
+-        assert main['documents'] == [
+-            {'document_id': routes['route'], 'role': 'route', 'method': 'name'},
+-            {'document_id': routes['summit'], 'role': 'summit', 'method': 'name'},
+-        ]
+-        assert main['geometry'] == {
+-            'geom': '{"type":"Point","coordinates":[110,110]}',
+-            'quality': 'summit',
+-        }
+-        assert [a['title'] for a in main['areas']] == ['Belledonne']
+-        assert main['activities'] == ['skitouring']
+-        assert main['credit'] == {
+-            'site': 'skitour.fr',
+-            'site_url': 'https://skitour.fr',
+-        }
+-        # a route known by its start only
+-        assert items[0]['geometry']['quality'] == 'start'
+-        assert items[0]['documents'] == [] and items[0]['document_id'] is None
+-
+-    @pytest.mark.parametrize(
+-        ('params', 'expected'),
+-        [
+-            ({'act': 'hiking'}, ['gulliver:13']),
+-            ({'sources': 'skitour'}, ['skitour:12']),
+-            ({'sources': 'c2c'}, []),
+-            ({'bbox': '0,0,200,200'}, ['skitour:12']),
+-            ({'bbox': '8000,8000,10000,10000'}, ['gulliver:13']),  # its start
+-            ({'w': 'summit'}, ['skitour:12']),
+-            ({'r': 'route'}, ['skitour:12']),
+-            ({'a': 'area'}, ['skitour:12']),
+-            ({'a': '999999'}, []),
+-        ],
+-    )
+-    def test_filters(self, client, data, routes, params, expected):
+-        values = {'area': data.area_range, **routes}
+-        params = {k: values.get(v, v) for k, v in params.items()}
+-        items = client.get('/partner-routes', params=params, status=200).json['items']
+-        assert sorted(i['id'] for i in items) == sorted(expected)
+-
+-    def test_paging_and_invalid_parameters(self, client, data, routes):
+-        page = client.get('/partner-routes', params={'limit': 1, 'offset': 1})
+-        assert page.json['total'] == 2
+-        assert [i['id'] for i in page.json['items']] == ['skitour:12']
+-        for name, value in (('limit', '0'), ('w', 'x')):
+-            response = client.get('/partner-routes', params={name: value}, status=400)
+-            assert response.json['errors'][0]['name'] == name
++    def test_an_outing_with_unknown_routes_has_none(self, client, data):
++        # NULL (never read) is [] for the client
++        items = {i['id']: i for i in listing(client).json['items']}
++        assert items['skitour:ext1']['routes'] == []
++
++    def test_the_routes_of_a_partner_route_id_are_not_a_filter(self, client, data):
++        # the c2c route filter and the partner routes list are gone
++        client.get('/partner-routes', status=404)
++        assert listing(client, r='1').json['total'] == listing(client).json['total']
++
++    def test_filter_by_c2c_waypoint(self, client, data, routes):
++        # the c2c outings of the routes of the waypoint (its main waypoint)
++        response = listing(client, w=routes['summit'])
++        assert ids(response) == [c2c_id(data.c1)]
++        assert listing(client, w=routes['summit'] + 1000).json['total'] == 0
+diff --git a/c2corg_api/views/partner_outings.py b/c2corg_api/views/partner_outings.py
+index 9c6e1eff..b4bf0b0b 100644
+--- a/c2corg_api/views/partner_outings.py
++++ b/c2corg_api/views/partner_outings.py
+@@ -199,15 +199,12 @@ _PARSERS = {
+     'trat': _trat,
+     'steep': _steep,
+     'sources': _sources,
+-    # the c2c route, the c2c waypoint (summit or access) of the outings
+-    'r': _id('r'),
++    # the c2c waypoint of the outings
+     'w': _id('w'),
+     'pl': _lang,
+     'limit': _limit,
+     'offset': _offset,
+ }
+-# the filters of the listing of the partner routes
+-ROUTE_PARAMS = ('a', 'bbox', 'act', 'sources', 'r', 'w', 'pl', 'limit', 'offset')
+ 
+ 
+ def parse_params(raw, names=None):
+@@ -249,15 +246,6 @@ def _array(values):
+     return '{' + ','.join(str(v) for v in values) + '}'
+ 
+ 
+-def _matched(outing_id, condition):
+-    # the partner outings with a route matched to a c2c document
+-    return (
+-        'EXISTS (SELECT 1 FROM guidebook.partner_outing_routes l'
+-        ' JOIN guidebook.partner_route_documents d ON d.route_id = l.route_id'
+-        f' WHERE l.outing_id = {outing_id} AND {condition})'
+-    )
+-
+-
+ def _partner_side(params, binds):
+     where = ['p.date BETWEEN :start AND :end']
+     if params['a']:
+@@ -290,14 +278,9 @@ def _partner_side(params, binds):
+         partners = [s for s in params['sources'] if s != C2C]
+         binds['sources'] = _array(partners)
+         where.append('p.source = ANY(CAST(:sources AS text[]))')
+-    if params['r']:
+-        binds['r'] = params['r']
+-        where.append(_matched('p.id', "d.role = 'route' AND d.document_id = :r"))
+     if params['w']:
+-        binds['w'] = params['w']
+-        where.append(
+-            _matched('p.id', "d.role IN ('summit', 'access') AND d.document_id = :w")
+-        )
++        # the partner outings are linked to no c2c waypoint yet
++        where.append('FALSE')
+     return f"""
+         SELECT p.source AS source, p.id AS row_id,
+                p.external_id AS external_id, NULL::integer AS document_id,
+@@ -311,7 +294,7 @@ def _partner_side(params, binds):
+                p.steep AS steep, p.elevation_max::integer AS elevation_max,
+                p.height_diff_up::integer AS height_diff_up,
+                p.orientations::text[] AS orientations, p.snow AS snow,
+-               p.gpx_url AS gpx_url,
++               p.gpx_url AS gpx_url, p.routes AS partner_routes,
+                EXISTS (SELECT 1 FROM guidebook.partner_tracks t
+                        WHERE t.source = p.source
+                          AND t.external_id = p.external_id
+@@ -343,13 +326,6 @@ def _c2c_side(params, binds):
+         last = ratings.index(high) if high else len(ratings) - 1
+         binds['trat'] = _array(ratings[first : last + 1])
+         where.append('o.ski_rating = ANY(CAST(:trat AS guidebook.ski_rating[]))')
+-    if params['r']:
+-        binds['r'] = params['r']
+-        where.append(
+-            'EXISTS (SELECT 1 FROM guidebook.associations ar'
+-            " WHERE ar.parent_document_type = 'r' AND ar.child_document_type = 'o'"
+-            ' AND ar.child_document_id = o.document_id AND ar.parent_document_id = :r)'
+-        )
+     if params['w']:
+         binds['w'] = params['w']
+         # the outings of the routes of the waypoint: its main waypoint, or an
+@@ -392,7 +368,8 @@ def _c2c_side(params, binds):
+                {steep} AS steep, o.elevation_max::integer AS elevation_max,
+                o.height_diff_up::integer AS height_diff_up,
+                NULL::text[] AS orientations, NULL::jsonb AS snow,
+-               NULL::text AS gpx_url, false AS has_track,
++               NULL::text AS gpx_url, NULL::jsonb AS partner_routes,
++               false AS has_track,
+                NULL::text AS region, g.geom AS geom,
+                CASE WHEN g.geom IS NOT NULL THEN 'start' ELSE 'none' END
+                    AS geom_quality, NULL::integer[] AS area_ids
+@@ -554,58 +531,42 @@ def _area_titles(session, area_ids, pl):
+     }
+ 
+ 
+-def _ref(source, external_id, document_id, url, title, summit_name, lang):
++def _ref(source, external_id, url, title):
+     """Return a route reference: the same shape for a partner route and c2c's."""
+     return {
+         'id': f'{source}:{external_id}',
+         'source': source,
+-        'document_id': document_id,
+         'url': url,
+         'title': title,
+-        'summit_name': summit_name,
+-        'lang': lang,
+     }
+ 
+ 
+-def _partner_routes(session, row_ids):
+-    """Return {(False, partner outing id): [route reference]}, in order followed."""
+-    if not row_ids:
+-        return {}
+-    rows = session.execute(
+-        text(
+-            """
+-            SELECT l.outing_id, r.source, r.external_id, d.document_id, r.url,
+-                   r.title, r.summit_name, r.lang
+-            FROM guidebook.partner_outing_routes l
+-            JOIN guidebook.partner_routes r ON r.id = l.route_id
+-            LEFT JOIN guidebook.partner_route_documents d
+-                ON d.route_id = r.id AND d.role = 'route'
+-            WHERE l.outing_id = ANY(CAST(:ids AS integer[]))
+-            ORDER BY l.outing_id, l.position, r.id"""
+-        ),
+-        {'ids': _array(row_ids)},
+-    )
+-    routes = {}
+-    for row in rows:
+-        routes.setdefault((False, row.outing_id), []).append(
+-            _ref(
+-                row.source,
+-                row.external_id,
+-                row.document_id,
+-                row.url,
+-                row.title,
+-                row.summit_name,
+-                row.lang,
+-            )
++def _partner_routes(row):
++    """Return the route references of a partner outing, the main one first.
++
++    They are the routes the outing itself stored (`partner_outings.routes`):
++    each outing has its own copy, a route is no row of its own. The `url` is
++    the stored one, else the one the adapter builds from the id (`route_url`,
++    no request), else null.
++    """
++    build = getattr(REGISTRY.get(row['source']), 'route_url', lambda _id: None)
++    return [
++        _ref(
++            row['source'],
++            r['id'],
++            r.get('url') or build(r['id']),
++            r.get('title'),
+         )
+-    return routes
++        for r in row['partner_routes'] or []
++        if isinstance(r, dict) and r.get('id')
++    ]
+ 
+ 
+ def _c2c_routes(session, document_ids, pl):
+-    """Return {(True, c2c outing id): [route reference]}: its associated routes.
++    """Return {c2c outing id: [route reference]}: its associated routes.
+ 
+-    One query for the page; the title and prefix (the summit) of each route in
+-    its best locale, as `_best_locales`.
++    One query for the page; the title of each route in its best locale, as
++    `_best_locales`.
+     """
+     if not document_ids:
+         return {}
+@@ -613,14 +574,12 @@ def _c2c_routes(session, document_ids, pl):
+         text(
+             """
+             SELECT DISTINCT ON (a.child_document_id, r.document_id)
+-                   a.child_document_id AS outing_id, r.document_id, l.lang,
+-                   l.title, rl.title_prefix
++                   a.child_document_id AS outing_id, r.document_id, l.title
+             FROM guidebook.associations a
+             JOIN guidebook.routes r ON r.document_id = a.parent_document_id
+             JOIN guidebook.documents d
+                 ON d.document_id = r.document_id AND d.redirects_to IS NULL
+             JOIN guidebook.documents_locales l ON l.document_id = r.document_id
+-            LEFT JOIN guidebook.routes_locales rl ON rl.id = l.id
+             WHERE a.parent_document_type = 'r' AND a.child_document_type = 'o'
+               AND a.child_document_id = ANY(CAST(:ids AS integer[]))
+             ORDER BY a.child_document_id, r.document_id,
+@@ -632,16 +591,8 @@ def _c2c_routes(session, document_ids, pl):
+     )
+     routes = {}
+     for row in rows:
+-        routes.setdefault((True, row.outing_id), []).append(
+-            _ref(
+-                C2C,
+-                row.document_id,
+-                row.document_id,
+-                None,
+-                row.title,
+-                row.title_prefix,
+-                row.lang,
+-            )
++        routes.setdefault(row.outing_id, []).append(
++            _ref(C2C, row.document_id, None, row.title)
+         )
+     return routes
+ 
+@@ -680,7 +631,7 @@ def _partner_author(name):
+     return {'name': name} if name else None
+ 
+ 
+-def _item(row, locales, authors, areas, titles, routes):
++def _item(row, locales, authors, areas, titles, c2c_routes):
+     """Return an item of the answer, shaped as a c2c outing.
+ 
+     The fields that are the same are named alike (`type`, `document_id`,
+@@ -732,7 +683,7 @@ def _item(row, locales, authors, areas, titles, routes):
+         'gpx_url': row['gpx_url'],
+         'has_track': bool(row['has_track']),
+         # the route(s) of the outing, the same shape for both sides
+-        'routes': routes.get((c2c, row['row_id']), []),
++        'routes': c2c_routes.get(row['row_id'], []) if c2c else _partner_routes(row),
+         'region': row['region'],
+         'geometry': geometry,
+         'areas': [titles[i] for i in sorted(area_ids) if i in titles],
+@@ -789,10 +740,7 @@ def _list(session, params):
+     area_ids = {i for ids in areas.values() for i in ids}
+     area_ids.update(i for r in rows for i in r['area_ids'] or [])
+     titles = _area_titles(session, area_ids, pl)
+-    routes = {
+-        **_partner_routes(session, [r['row_id'] for r in rows if r['source'] != C2C]),
+-        **_c2c_routes(session, c2c_ids, pl),
+-    }
++    routes = _c2c_routes(session, c2c_ids, pl)
+     return {
+         'total': total,
+         'items': [_item(row, locales, authors, areas, titles, routes) for row in rows],
+@@ -818,146 +766,6 @@ def list_partner_outings(session, params):
+     )
+ 
+ 
+-# the partner routes
+-
+-# the point of a route: its summit, else its start
+-_ROUTE_POINT = 'COALESCE(p.geom, p.start_geom)'
+-
+-
+-def _route_where(params, binds):
+-    where = ['TRUE']
+-    if params['a']:
+-        binds['a'] = _array(params['a'])
+-        where.append('p.area_ids && CAST(:a AS integer[])')
+-    if params['bbox']:
+-        binds.update(zip(('xmin', 'ymin', 'xmax', 'ymax'), params['bbox'], strict=True))
+-        # the GiST index serves the summit; a route without one has its start
+-        envelope = 'ST_MakeEnvelope(:xmin, :ymin, :xmax, :ymax, 3857)'
+-        where.append(
+-            f'(p.geom && {envelope} OR (p.geom IS NULL AND p.start_geom && {envelope}))'
+-        )
+-    if params['act']:
+-        binds['act'] = _array(params['act'])
+-        where.append('p.activities && CAST(:act AS guidebook.activity_type[])')
+-    if params['sources']:
+-        binds['sources'] = _array([s for s in params['sources'] if s != C2C])
+-        where.append('p.source = ANY(CAST(:sources AS text[]))')
+-    for name, roles in (('r', "('route')"), ('w', "('summit', 'access')")):
+-        if params[name]:
+-            binds[name] = params[name]
+-            where.append(
+-                'EXISTS (SELECT 1 FROM guidebook.partner_route_documents d'
+-                f' WHERE d.route_id = p.id AND d.role IN {roles}'
+-                f' AND d.document_id = :{name})'
+-            )
+-    return ' AND '.join(where)
+-
+-
+-def _route_documents(session, route_ids):
+-    rows = session.execute(
+-        text(
+-            """
+-            SELECT route_id, document_id, role, method
+-            FROM guidebook.partner_route_documents
+-            WHERE route_id = ANY(CAST(:ids AS integer[]))
+-            ORDER BY route_id, role, score NULLS LAST, document_id"""
+-        ),
+-        {'ids': _array(route_ids)},
+-    )
+-    documents = {}
+-    for row in rows:
+-        documents.setdefault(row.route_id, []).append(
+-            {'document_id': row.document_id, 'role': row.role, 'method': row.method}
+-        )
+-    return documents
+-
+-
+-def _list_routes(session, params):
+-    binds = {}
+-    where = _route_where(params, binds)
+-    total = session.execute(
+-        text(f'SELECT count(*) FROM guidebook.partner_routes p WHERE {where}'),  # nosec B608
+-        binds,
+-    ).scalar_one()
+-    binds.update(limit=params['limit'], offset=params['offset'])
+-    rows = (
+-        session.execute(
+-            text(
+-                f"""
+-            SELECT p.id, p.source, p.external_id, p.url, p.title, p.lang,
+-                   p.summit_name, p.activities::text[] AS activities,
+-                   p.elevation_max::integer AS elevation_max, p.area_ids,
+-                   CASE WHEN p.geom IS NOT NULL THEN 'summit'
+-                        WHEN p.start_geom IS NOT NULL THEN 'start' END AS quality,
+-                   ST_AsGeoJSON({_ROUTE_POINT}, 1, 0) AS geojson,
+-                   n.outing_count, n.last_outing_date
+-            FROM guidebook.partner_routes p
+-            CROSS JOIN LATERAL (
+-                SELECT count(*) AS outing_count, max(o.date) AS last_outing_date
+-                FROM guidebook.partner_outing_routes l
+-                JOIN guidebook.partner_outings o ON o.id = l.outing_id
+-                WHERE l.route_id = p.id) n
+-            WHERE {where}
+-            ORDER BY n.last_outing_date DESC NULLS LAST, p.source, p.id
+-            LIMIT :limit OFFSET :offset"""  # nosec B608 (constant SQL, values bound)
+-            ),
+-            binds,
+-        )
+-        .mappings()
+-        .all()
+-    )
+-    documents = _route_documents(session, [r['id'] for r in rows])
+-    titles = _area_titles(
+-        session, {i for r in rows for i in r['area_ids'] or []}, params['pl']
+-    )
+-    items = []
+-    for row in rows:
+-        last = row['last_outing_date']
+-        items.append(
+-            {
+-                **_ref(
+-                    row['source'],
+-                    row['external_id'],
+-                    next(
+-                        (
+-                            d['document_id']
+-                            for d in documents.get(row['id'], [])
+-                            if d['role'] == 'route'
+-                        ),
+-                        None,
+-                    ),
+-                    row['url'],
+-                    row['title'],
+-                    row['summit_name'],
+-                    row['lang'],
+-                ),
+-                'activities': row['activities'],
+-                'elevation_max': row['elevation_max'],
+-                'geometry': (
+-                    {'geom': row['geojson'], 'quality': row['quality']}
+-                    if row['geojson']
+-                    else None
+-                ),
+-                'areas': [titles[i] for i in sorted(row['area_ids']) if i in titles],
+-                'outing_count': row['outing_count'],
+-                'last_outing_date': last.isoformat() if last else None,
+-                'documents': documents.get(row['id'], []),
+-                'credit': _credit(row['source']),
+-            }
+-        )
+-    return {'total': total, 'items': items}
+-
+-
+-def list_partner_routes(session, params):
+-    """Return {total, items}: the routes of the partner sites, cached as the listing."""
+-    return get_or_create(
+-        cache_partner_outings,
+-        cache_key(params, 'routes'),
+-        lambda: _list_routes(session, params),
+-        expiration_time=CACHE_EXPIRATION,
+-    )
+-
+-
+ def list_sources(session):
+     """Return {sources}: the health rows, never the cursor nor a secret."""
+     return {'sources': read_sources(session)}
+diff --git a/c2corg_api/web/openapi.py b/c2corg_api/web/openapi.py
+index f90c8f50..f22cc53b 100644
+--- a/c2corg_api/web/openapi.py
++++ b/c2corg_api/web/openapi.py
+@@ -158,23 +158,20 @@ _PARTNER_ROUTE_REF = {
+     'title': 'PartnerRouteRef',
+     'type': 'object',
+     'description': 'A route, the same for both sides: `id` is `<source>:<id on the '
+-    'source>`, `c2c:<document_id>`.',
++    'source>`, `c2c:<document_id>`. A partner route is no document: it is the '
++    'copy each outing keeps of it (read the most recent outing of an `id` for '
++    'its up-to-date title and link).',
+     'required': ['id', 'source', 'title'],
+     'properties': {
+         'id': {'type': 'string'},
+         'source': {'type': 'string', 'description': 'A source, or `c2c`.'},
+-        'document_id': {
+-            'type': ['integer', 'null'],
+-            'description': 'The c2c route: the route itself for c2c, the one a '
+-            'partner route is matched to (or `null`).',
+-        },
+         'url': {
+             'type': ['string', 'null'],
+-            'description': 'The route on the partner site, `null` for c2c.',
++            'description': 'The route on the partner site (built from its id, or '
++            'the one stored with the outing), `null` when the site has none we '
++            'know, and for c2c.',
+         },
+         'title': {'type': 'string'},
+-        'summit_name': {'type': ['string', 'null']},
+-        'lang': {'type': ['string', 'null']},
+     },
+ }
+ _PARTNER_OUTING = {
+@@ -251,9 +248,8 @@ _PARTNER_OUTING = {
+         'routes': {
+             'type': 'array',
+             'description': 'The route(s) of the outing: those of the partner site '
+-            '(a skitour.fr topo, a gulliver.it itinerary...), the main one first, '
+-            'with the c2c route they match as `document_id`; the routes the c2c '
+-            'outing is associated with.',
++            '(a skitour.fr topo, a gulliver.it itinerary...), the main one first; '
++            'the routes the c2c outing is associated with.',
+             'items': {'$ref': '#/components/schemas/PartnerRouteRef'},
+         },
+         'region': {'type': ['string', 'null']},
+@@ -285,54 +281,6 @@ _PARTNER_OUTING = {
+         },
+     },
+ }
+-_PARTNER_ROUTE = {
+-    'title': 'PartnerRoute',
+-    'description': 'A route of a partner site: the reference, and what is known of it.',
+-    'allOf': [{'$ref': '#/components/schemas/PartnerRouteRef'}],
+-    'required': ['activities', 'credit', 'outing_count'],
+-    'properties': {
+-        'activities': {'type': 'array', 'items': {'type': 'string'}},
+-        'elevation_max': {'type': ['integer', 'null']},
+-        'geometry': {
+-            'type': ['object', 'null'],
+-            'description': '`geom` is a GeoJSON string (EPSG:3857); `quality`: '
+-            '`summit`, or `start` when only the start is known.',
+-            'properties': {'geom': {'type': 'string'}, 'quality': {'type': 'string'}},
+-        },
+-        'areas': _PARTNER_OUTING['properties']['areas'],
+-        'outing_count': {'type': 'integer', 'description': 'The partner outings.'},
+-        'last_outing_date': {'type': ['string', 'null'], 'format': 'date'},
+-        'documents': {
+-            'type': 'array',
+-            'description': 'The c2c documents it is matched to: the `route`, the '
+-            'highest `summit`, the `access` waypoints (parkings).',
+-            'items': {
+-                'type': 'object',
+-                'properties': {
+-                    'document_id': {'type': 'integer'},
+-                    'role': {'type': 'string', 'enum': ['route', 'summit', 'access']},
+-                    'method': {
+-                        'type': 'string',
+-                        'enum': ['manual', 'name', 'geom', 'name_geom'],
+-                    },
+-                },
+-            },
+-        },
+-        'credit': _PARTNER_CREDIT,
+-    },
+-}
+-_PARTNER_ROUTES = {
+-    'title': 'PartnerRoutes',
+-    'type': 'object',
+-    'required': ['total', 'items'],
+-    'properties': {
+-        'total': {'type': 'integer'},
+-        'items': {
+-            'type': 'array',
+-            'items': {'$ref': '#/components/schemas/PartnerRoute'},
+-        },
+-    },
+-}
+ _PARTNER_SOURCE = {
+     'title': 'PartnerSource',
+     'type': 'object',
+@@ -428,8 +376,6 @@ RESPONSES = {
+     'PartnerTrack': _PARTNER_TRACK,
+     'PartnerOuting': _PARTNER_OUTING,
+     'PartnerRouteRef': _PARTNER_ROUTE_REF,
+-    'PartnerRoute': _PARTNER_ROUTE,
+-    'PartnerRoutes': _PARTNER_ROUTES,
+     'PartnerSource': _PARTNER_SOURCE,
+     'PartnerOutings': _PARTNER_OUTINGS,
+     'PartnerSources': _PARTNER_SOURCES,
+diff --git a/c2corg_api/web/partner_outings.py b/c2corg_api/web/partner_outings.py
+index 96c496f5..5d3936f6 100644
+--- a/c2corg_api/web/partner_outings.py
++++ b/c2corg_api/web/partner_outings.py
+@@ -13,11 +13,9 @@ from c2corg_api.views.partner_outings import (
+     DEFAULT_LIMIT,
+     MAX_LIMIT,
+     MAX_SPAN_DAYS,
+-    ROUTE_PARAMS,
+     TRACK_CACHE_SECONDS,
+     InvalidParam,
+     list_partner_outings,
+-    list_partner_routes,
+     list_sources,
+     parse_params,
+     read_track,
+@@ -36,7 +34,6 @@ def include(app):
+     for path, endpoint in (
+         ('/partner-outings', partner_outings),
+         ('/partner-outings/sources', partner_outings_sources),
+-        ('/partner-routes', partner_routes),
+         ('/partner-outings/{id}/track', partner_outing_track),
+     ):
+         app.add_api_route(
+@@ -73,19 +70,11 @@ def partner_outings(
+         Text,
+         Query(description='Sources, comma separated, `c2c` included: all by default.'),
+     ] = None,
+-    r: Annotated[
+-        Text,
+-        Query(
+-            description='A c2c route id: its outings, and the partner '
+-            'outings of the partner routes matched to it.'
+-        ),
+-    ] = None,
+     w: Annotated[
+         Text,
+         Query(
+-            description='A c2c waypoint id: the outings of its routes, '
+-            'and the partner outings of the partner routes matched to it (summit '
+-            'or access).'
++            description='A c2c waypoint id: the outings of its routes (c2c), and '
++            'the partner outings linked to it.'
+         ),
+     ] = None,
+     pl: Annotated[
+@@ -111,7 +100,6 @@ def partner_outings(
+         'trat': trat,
+         'steep': steep,
+         'sources': sources,
+-        'r': r,
+         'w': w,
+         'pl': pl,
+         'limit': limit,
+@@ -127,54 +115,6 @@ def partner_outings(
+     return answer
+ 
+ 
+-def partner_routes(
+-    response: Response,
+-    a: Annotated[Text, Query(description='Area ids, comma separated.')] = None,
+-    bbox: Annotated[
+-        Text, Query(description='`xmin,ymin,xmax,ymax` in EPSG:3857.')
+-    ] = None,
+-    act: Annotated[Text, Query(description='Activities, comma separated.')] = None,
+-    sources: Annotated[
+-        Text, Query(description='Partner sources, comma separated: all by default.')
+-    ] = None,
+-    r: Annotated[Text, Query(description='A c2c route id the routes match.')] = None,
+-    w: Annotated[
+-        Text, Query(description='A c2c waypoint id (summit, access) they match.')
+-    ] = None,
+-    pl: Annotated[Text, Query(description='The language of the areas.')] = None,
+-    limit: Annotated[
+-        Text, Query(description=f'1 to {MAX_LIMIT}: {DEFAULT_LIMIT} by default.')
+-    ] = None,
+-    offset: Annotated[Text, Query(description='The first result, from 0.')] = None,
+-):
+-    """Return the routes of the partner sites, the latest outing first.
+-
+-    Partner routes only (the c2c routes are the documents): each item is the
+-    route reference of the outings, with its activities, geometry, areas, the
+-    number and date of its outings, and the c2c documents it is matched to.
+-    Cached as `/partner-outings`.
+-    """
+-    raw = {
+-        'a': a,
+-        'bbox': bbox,
+-        'act': act,
+-        'sources': sources,
+-        'r': r,
+-        'w': w,
+-        'pl': pl,
+-        'limit': limit,
+-        'offset': offset,
+-    }
+-    try:
+-        params = parse_params(raw, ROUTE_PARAMS)
+-    except InvalidParam as e:
+-        return _invalid(e.name)
+-    with request_session() as session:
+-        answer = list_partner_routes(session, params)
+-    response.headers['Cache-Control'] = CACHE_CONTROL
+-    return answer
+-
+-
+ def partner_outings_sources():
+     """Return the health of the partner sources."""
+     with request_session() as session:
+@@ -209,8 +149,6 @@ def _invalid(name):
+ 
+ partner_outings.described = True
+ partner_outings.response_schema = 'PartnerOutings'
+-partner_routes.described = True
+-partner_routes.response_schema = 'PartnerRoutes'
+ partner_outings_sources.described = True
+ partner_outings_sources.response_schema = 'PartnerSources'
+ partner_outing_track.described = True
+diff --git a/common.ini.in b/common.ini.in
+index 7217f63a..b18007ac 100644
+--- a/common.ini.in
++++ b/common.ini.in
+@@ -131,9 +131,6 @@ partners.allow_synthetic = {partners_allow_synthetic}
+ # between two of them (10 at least)
+ partners.tracks_per_run = {partners_tracks_per_run}
+ partners.tracks_interval_seconds = {partners_tracks_interval}
+-# the details pages of the partner routes (0: none), and the seconds between two
+-partners.route_details_per_run = {partners_route_details_per_run}
+-partners.route_details_interval_seconds = {partners_route_details_interval}
+ 
+ # the scheduler checks the links to other sites (c2corg_api.linkcheck)
+ link_checker.enabled = {link_checker_enabled}
+diff --git a/config/env.default b/config/env.default
+index 7dcf43c9..48c63a3c 100644
+--- a/config/env.default
++++ b/config/env.default
+@@ -114,10 +114,6 @@ partners_lookup_retention="30"
+ # first; 0: none. One every partners_tracks_interval seconds (10 at least)
+ partners_tracks_per_run="3"
+ partners_tracks_interval="10"
+-# route pages (partner_routes details) read after the tracks, a few a run; 0: none.
+-# One every partners_route_details_interval seconds (10 at least)
+-partners_route_details_per_run="3"
+-partners_route_details_interval="10"
+ # "http" (the real sites) or "fixtures" (the recorded answers, no network)
+ partners_transport="http"
+ # where the fixtures are read from; empty: c2corg_api/tests/partners/fixtures
+diff --git a/docs/partner-outings.md b/docs/partner-outings.md
+index 6371986a..b75fe18d 100644
+--- a/docs/partner-outings.md
++++ b/docs/partner-outings.md
+@@ -152,54 +152,45 @@ titles of the demo (production has about 25 times more: about 1.5 s, only on run
+ ## Partner routes
+ 
+ When a site gives the route of a report an identity of its own, the adapter adds it to the outing
+-(`HarvestedOuting.routes`, `partners/model.py` `HarvestedRoute`), and the job (`jobs/partner_routes.py`, after the
+-upsert of the outings) stores it in `guidebook.partner_routes`, one row per `(source, external_id)`, shared by the
+-outings of the route, and never purged (not with its outings). `guidebook.partner_outing_routes` links each outing to
+-its route(s) (`position` 0 for the main one; deleted with the outing or the route).
+-
+-| Source | Route | `external_id` | Url | Summit point `geom` | Start `start_geom` |
+-| --- | --- | --- | --- | --- | --- |
+-| skitour.fr | the topos linked to the outing (`topos[]` of `/api/sorties?c=1`) | topo id | `skitour.fr/topos/<id>` | no | `depart` of the outing, when it links one topo |
+-| gulliver.it | the itinerary of the report (`comment_post_ID`) | post id | the report link without its date and id | no | its start point |
+-| bivouak.net | the topo of the breadcrumb of the detail page | topo id | `topos/topo-<id>-...html` | the map centre | no |
+-| gipfelbuch.ch | the route named under the summit in the listing | the id of `/routen/<id>` when the page read for the summit is about the same route, else `name:<summit>\|<altitude>\|<route>` (folded: a route can exist under both until a page is read) | the page read for the summit | the summit | no |
+-| skitourenportal.eu, on-ice.it | no route concept: no row | | | | |
+-
+-Columns: `lang` (of the title, the source's), `activities` (the union of those of its outings, no GIN index: PostgreSQL
+-9.6 has no operator class for enum arrays), `area_ids` (the areas of `geom`, else of `start_geom`: `assign_areas`, as the
+-outings). A route seen again updates its title and keeps what the new sighting lacks; the links of an outing are replaced
+-only when it names routes in the run.
+-
+-Route details phase (after the tracks, `partner_route_details.py`, as `partner_tracks.py`): a few routes per run, at most
+-`partners.route_details_per_run` (3) and never more than the request budget of the source, one request each at least
+-`partners.route_details_interval_seconds` (10) apart, retried with a backoff (4 attempts), a block stops the phase.
+-`details_status` is `ok`, `failed` or `invalid`. bivouak.net reads the topo page (summit name, altitude; 2 a run, the site
+-asks for 10 s); gipfelbuch.ch reads `/routen/<id>` (the summit point). skitour and gulliver have no phase: no usable
+-page (the API asks for a key, the page answers 403) and gulliver's lookup gives the start and altitude already.
+-
+-`GET /partner-outings` gives each item `routes: [{id, source, document_id, url, title, summit_name, lang}]` for both
+-sides: `id` is `<source>:<external id>` (`c2c:<id>` for the routes the c2c outing is associated with, `url` null).
+-`GET /partner-routes` lists the partner routes (`a`, `bbox`, `act`, `sources`, `limit`, `offset`, `pl`; the latest outing
+-first): the same reference plus `activities`, `elevation_max`, `geometry` (`summit`, or `start`), `areas`, `outing_count`,
+-`last_outing_date` and `credit`.
+-
+-### Matching to the c2c documents
+-
+-`jobs/partner_route_matching.py` (after the upsert of the routes of a run, and `python -m
+-c2corg_api.jobs.partner_route_matching <config_uri>` to match them all again) fills `guidebook.partner_route_documents`
+-`(route_id, role, document_id, method, score, matched_at)`, with cheap rules:
+-
+-| `role` | Rule | `method`, `score` |
+-| --- | --- | --- |
+-| `summit` | the c2c summit waypoint of the same folded name and altitude (as the locations above); within 500 m of the route's `geom` when it has one | `name_geom` (metres), else `name` (exactly one waypoint) |
+-| `route` | among the c2c routes of that summit (main waypoint or association) sharing an activity, the best title (summit prefix included): Jaccard of the folded words >= 0.5, none when two are within 0.1 | `name` (similarity) |
+-| `access` | the two nearest `access` waypoints within 300 m of `start_geom` | `geom` (metres) |
+-
+-One `route` and one `summit` per partner route (partial unique indexes). The matcher replaces its rows only: a `manual`
+-row (added by hand, never by the code) is neither replaced nor deleted. `GET /partner-routes` gives the rows as
+-`documents`, and `document_id` of a route reference is its `route` match. The filters `r=<c2c route id>` and
+-`w=<c2c waypoint id>` of `GET /partner-outings` and `GET /partner-routes` give the outings (partner and c2c) of that
+-route, or of the routes whose summit or access it is: what the pages of the c2c routes and waypoints need.
++(`HarvestedOuting.routes`, `partners/model.py` `HarvestedRoute`: `external_id`, `title`, and a `url` only for a source
++that cannot build it), and the job stores it **on the outing**, in `guidebook.partner_outings.routes` (JSONB): a list in
++the order followed, the main route first (a skitour.fr outing can link several topos).
++
++```json
++[{"id": "565", "title": "Roc Rouge, De St François Longchamp"},
++ {"id": "10191", "title": "Cialma", "url": "https://www.gulliver.it/itinerari/cialma/"}]
++```
++
++| Source | Route | Route `id` | Link of the route: built from the `id` (`route_url`) or stored with the entry |
++| --- | --- | --- | --- |
++| skitour.fr | the topos linked to the outing (`topos[]` of `/api/sorties?c=1`) | topo id | built: `https://skitour.fr/topos/<id>` |
++| bivouak.net | the topo of the breadcrumb of the detail page | topo id | built: `https://www.bivouak.net/topos/topo-<id>.html` (the site ignores the slug) |
++| gipfelbuch.ch | the route named under the summit in the listing | the names, folded: `name:<summit>\|<altitude>\|<route>` | built for a numeric id (`/routen/<id>`), none today; stored: the link read on the page of a report about the same route, when there is one |
++| gulliver.it | the itinerary of the report (`comment_post_ID`) | post id (WordPress) | stored: the report link without its date and id (no page of the id could be verified: the site answers 403 to our sandbox) |
++| skitourenportal.eu, on-ice.it | no route concept: `[]` | | |
++
++**Tri-state.** An outing is re-read for a few days (`OVERLAP_DAYS`) and can change, so `HarvestedOuting.routes` says what
++the run saw: `None` (the default) = it did not read them (a bivouak.net detail page over the cap of the run), the
++stored routes are kept (`COALESCE(excluded.routes, partner_outings.routes)`, for that column only); `()` = read, the
++outing names none (an author removed the topo, or the site has no routes): stored as `[]`, which overwrites. NULL in the
++table is an outing never read for its routes. skitour.fr, whose listing is read every run, and gipfelbuch.ch (the route
++is under the summit of the listing) return `()` when there is none; bivouak.net returns `None` when the page that gives
++the route was not read.
++
++`GET /partner-outings` gives each item `routes: [{id, source, url, title}]` for both sides: `id` is `<source>:<route id>`
++(`c2c:<id>` for the routes the c2c outing is associated with, `url` null). The `url` is the stored one, else the one the
++adapter builds from the id (`route_url`, a static method of the adapter: no request), else null. Nothing is a
++document: a route is the copy each outing keeps of it, and a client that wants the up-to-date title or link of a route
++reads the most recent outing that has its `id`. There is no `GET /partner-routes`, no route table and no matching of
++the routes to the c2c routes.
++
++Why no `partner_routes` table. A popular skitour.fr route has 50 or more outings over ten years, but the data repeated
++on each of them is a title and an id: about ten outings per topo once the history is backfilled, a few dozen bytes
++each, against three tables, three jobs and a details phase of requests to the partner sites (the first design). If a
++route ever needs data of its own, the promotion path is cheap: build `partner_routes` with
++`SELECT DISTINCT source, r->>'id' FROM partner_outings, jsonb_array_elements(routes) r` (and the most recent title),
++and fill it from the sources. The topo-guide data of skitour.fr (`/api/topo/<id>`, CC BY-SA, unlike the outings
++themselves) could then give a route its GPX and its huts, one request per topo, within the 1000 requests a day of the key.
+ 
+ ## Local demo
+ 
+-- 
+2.43.0
+

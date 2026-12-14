@@ -1,0 +1,280 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Partner Routes and c2c</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column (about 72ch) with wide tables in their own scroll boxes; summary first, evidence after. */
+:root {
+  --bg: #f6f7f5;
+  --surface: #ffffff;
+  --fg: #1d2420;
+  --muted: #5b6660;
+  --line: #d9ded9;
+  --accent: #2f6b4f;
+  --accent-soft: #e3efe8;
+  --good: #2f7d4a;
+  --warn: #9a6a00;
+  --bad: #b3412f;
+  --font-display: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #151a17; --surface: #1c2320; --fg: #e3e8e4; --muted: #9aa69f; --line: #2f3833;
+    --accent: #7cc39c; --accent-soft: #22342a; --good: #6fc48b; --warn: #e0b04c; --bad: #ef8a76;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #151a17; --surface: #1c2320; --fg: #e3e8e4; --muted: #9aa69f; --line: #2f3833;
+  --accent: #7cc39c; --accent-soft: #22342a; --good: #6fc48b; --warn: #e0b04c; --bad: #ef8a76;
+  color-scheme: dark;
+}
+body { background: var(--bg); color: var(--fg); font: 15px/1.6 var(--font-body); }
+.wrap { max-width: 980px; margin: 0 auto; padding-block: 32px 64px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 28px; }
+.prose { max-width: 72ch; }
+h1, h2, h3 { font-family: var(--font-display); line-height: 1.15; text-wrap: balance; margin: 0; }
+h1 { font-size: 2.1rem; font-weight: 700; }
+h2 { font-size: 1.45rem; font-weight: 700; padding-top: 8px; border-top: 1px solid var(--line); }
+h3 { font-size: 1.1rem; font-weight: 600; }
+section { display: grid; gap: 14px; }
+p, ul, ol { margin: 0; }
+ul, ol { padding-left: 1.2em; display: grid; gap: 4px; }
+.eyebrow { font: 500 12px/1 var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.meta { color: var(--muted); font-size: 13px; }
+code, .mono { font-family: var(--font-mono); font-size: .88em; }
+a { color: var(--accent); }
+.verdict { background: var(--accent-soft); border: 1px solid var(--line); border-radius: 6px; padding: 18px 20px; display: grid; gap: 10px; }
+.verdict strong { color: var(--fg); }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.kpi { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; display: grid; gap: 2px; min-width: 0; }
+.kpi b { font: 700 1.6rem/1.1 var(--font-display); font-variant-numeric: tabular-nums; }
+.kpi span { color: var(--muted); font-size: 13px; }
+.table { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 600; color: var(--muted); font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pill { display: inline-block; font: 500 12px/1.6 var(--font-mono); padding: 0 7px; border-radius: 10px; border: 1px solid currentColor; white-space: nowrap; }
+.good { color: var(--good); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+.bar { display: inline-block; height: 8px; border-radius: 2px; background: var(--accent); vertical-align: middle; margin-right: 6px; }
+.bars td:last-child { white-space: nowrap; }
+.note { color: var(--muted); font-size: 13px; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+.cols > div { min-width: 0; display: grid; gap: 8px; align-content: start; }
+</style>
+
+<div class="wrap">
+<header class="prose" style="display:grid;gap:10px">
+  <div class="eyebrow">Metaskirando · partner outings · exploratory report</div>
+  <h1>Partner routes and c2c waypoints: is linking them worth it?</h1>
+  <p class="meta">Data collected 2026-11-28 from the recorded fixtures (2026-11-25 to 27), the public pages of the partner sites (low volume, polite delays) and the production c2c API (about 800 cached requests, no 429). Companion to the draft PR <a href="https://github.com/c2corg/v6_api/pull/2792">c2corg/v6_api#2792</a>, which stores the partner routes (<code>partner_routes</code>) and links them to the partner outings.</p>
+</header>
+
+<section class="verdict prose">
+  <div class="eyebrow">Recommendation</div>
+  <p><strong>Link partner routes to c2c summits (waypoints), not to c2c routes.</strong> Make the link automatic only where two independent signals agree, and store its confidence and status. Do not auto-link to c2c routes: on real data, a route-level match is found for about 1 partner route in 7, and only about half of those are clearly right.</p>
+  <ul>
+    <li>Summit links are reliable where the partner gives coordinates. On skitour.fr, all 33 topos matched, and name and position agreed in 27 of the 27 cases where both were available. For gipfelbuch.ch and gulliver.it, 50–58% of routes matched; for on-ice.it and skitourenportal.eu, 18–36%.</li>
+    <li>Route links are not. 92 partner routes with a matched summit gave 14 confident route candidates: 7 correct, 4 plausible, 3 wrong or different routes.</li>
+    <li>The first UX gain, recent partner conditions on c2c summit pages, needs only the summit link. A first version could even work without any new table, from the outing point and a distance query.</li>
+  </ul>
+</section>
+
+<section>
+  <div class="kpis">
+    <div class="kpi"><b>100%</b><span>skitour topos matched to a c2c summit (33/33)</span></div>
+    <div class="kpi"><b>27/27</b><span>name match and nearest summit (≤300 m) agree, where both exist (skitour)</span></div>
+    <div class="kpi"><b>33%</b><span>all 347 sampled partner routes or summits matched to a c2c summit (116)</span></div>
+    <div class="kpi"><b>15%</b><span>route-level candidates out of 92 partner routes with a matched summit (14), about half correct</span></div>
+  </div>
+</section>
+
+<section>
+  <h2>1. How each site identifies a route</h2>
+  <div class="table"><table>
+    <thead><tr><th>Source</th><th>Route concept</th><th>Stable id</th><th>Position of the route</th><th>In the PR</th></tr></thead>
+    <tbody>
+      <tr><td>skitour.fr</td><td>Topo (topo-guide entry, CC BY-SA). An outing links 0, 1 or several topos (<code>topos[]</code> with <code>c=1</code>).</td><td><span class="pill good">topo id</span></td><td>Summit and start, with ids, coordinates and altitude, on <code>/topos/&lt;id&gt;</code> or <code>/api/topo/&lt;id&gt;</code> (one more request per topo)</td><td>yes</td></tr>
+      <tr><td>gulliver.it</td><td>Itinerary: a report is a comment on the route post (<code>comment_post_ID</code>). Title convention: “Name (Kind) da Start”.</td><td><span class="pill good">post id</span></td><td>Start point and top altitude (<code>routes?id=</code>, looked up up to 24 per run)</td><td>yes</td></tr>
+      <tr><td>bivouak.net</td><td>Topo, in the breadcrumb of the outing page (“Sommet › Voie”)</td><td><span class="pill good">topo id</span></td><td>Map centre, on the summit when the topo has one; summit id in the breadcrumb</td><td>yes</td></tr>
+      <tr><td>gipfelbuch.ch</td><td>Route: the listing shows “Summit (alt)” and the route name. The report page links <code>/routen/&lt;id&gt;</code> (65 of 66 pages; one was about a hut).</td><td><span class="pill warn">on the report page only</span></td><td>Map of the report page: often the route or start, not the summit (5 of 29 matched summits are 1.5–4 km from it)</td><td>yes, keyed by folded names</td></tr>
+      <tr><td>skitourenportal.eu</td><td>None: free title (“Spielmann 3027”)</td><td><span class="pill bad">none</span></td><td>A marker on the portal map for some tours</td><td>no</td></tr>
+      <tr><td>on-ice.it</td><td>None: free title (“Monte Pelmo, Via normale, per la cengia di Ball”)</td><td><span class="pill bad">none</span></td><td>None</td><td>no</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note prose">The skitour.fr key handed to this session answered <code>INVALID API KEY</code> on 2026-11-28, so the topos were read from the public outing pages. The skitour link is chosen by the author: outing 188900, “Dôme des Rousses, croupe nord”, links the topo “Pic du Lac Blanc, Par le tunnel”. Even a stable partner id is only as good as the author's choice.</p>
+</section>
+
+<section>
+  <h2>2. Distinct routes versus outings</h2>
+  <div class="table"><table>
+    <thead><tr><th>Source (window)</th><th class="n">Outings</th><th class="n">With a route</th><th class="n">Links</th><th class="n">Distinct routes</th><th class="n">Routes with 2+ outings</th><th class="n">Outings on a shared route</th></tr></thead>
+    <tbody>
+      <tr><td>skitour.fr (4 days, 2026-11-21..24)</td><td class="n">30</td><td class="n">21 (70%)</td><td class="n">24</td><td class="n">22</td><td class="n">2</td><td class="n">4</td></tr>
+      <tr><td>skitour.fr (API sample of the docs)</td><td class="n">10</td><td class="n">9</td><td class="n">12</td><td class="n">12</td><td class="n">0</td><td class="n">0</td></tr>
+      <tr><td>gulliver.it (most reports 1 week)</td><td class="n">126</td><td class="n">126</td><td class="n">126</td><td class="n">113</td><td class="n">8</td><td class="n">21 (17%)</td></tr>
+      <tr><td>bivouak.net (12 recorded cards)</td><td class="n">12</td><td class="n">8</td><td class="n">8</td><td class="n">8</td><td class="n">0</td><td class="n">0</td></tr>
+      <tr><td>gipfelbuch.ch (listing 2026-11-25)</td><td class="n">65</td><td class="n">65</td><td class="n">65</td><td class="n">62</td><td class="n">3</td><td class="n">6</td></tr>
+      <tr><td>gipfelbuch.ch (listing 2026-11-28)</td><td class="n">66</td><td class="n">66</td><td class="n">66</td><td class="n">60</td><td class="n">5</td><td class="n">11</td></tr>
+      <tr><td>skitourenportal.eu (title only)</td><td class="n">92</td><td class="n">0</td><td class="n">–</td><td class="n">82 distinct titles</td><td class="n">–</td><td class="n">–</td></tr>
+      <tr><td>on-ice.it (title only)</td><td class="n">120</td><td class="n">0</td><td class="n">–</td><td class="n">114 distinct summits</td><td class="n">–</td><td class="n">–</td></tr>
+    </tbody>
+  </table></div>
+  <div class="cols">
+    <div>
+      <h3>Over a week, few outings share a route</h3>
+      <p>Within a few days, 5–17% of outings land on a route another outing of the window also followed. Most rows of <code>partner_routes</code> start with a single outing.</p>
+    </div>
+    <div>
+      <h3>Over years, they do</h3>
+      <p>Outings listed on 10 bivouak.net topo pages (“Autres sorties sur ce topo”), sorted:</p>
+      <div class="table"><table class="bars"><tbody>
+        <tr><td>Croix de Chamrousse (topo 281)</td><td class="n"><span class="bar" style="width:100px"></span>50</td></tr>
+        <tr><td>Les Plagnes (182)</td><td class="n"><span class="bar" style="width:64px"></span>32</td></tr>
+        <tr><td>Villard-Notre-Dame (6310)</td><td class="n"><span class="bar" style="width:34px"></span>17</td></tr>
+        <tr><td>Vallée Blanche (73)</td><td class="n"><span class="bar" style="width:12px"></span>6</td></tr>
+        <tr><td>Sire (5350)</td><td class="n"><span class="bar" style="width:10px"></span>5</td></tr>
+        <tr><td>4 topos</td><td class="n"><span class="bar" style="width:6px"></span>2–3</td></tr>
+        <tr><td>Gicon (6834)</td><td class="n"><span class="bar" style="width:2px"></span>1</td></tr>
+      </tbody></table></div>
+      <p class="note">Median 3–4, with a long tail on popular routes. A route aggregate becomes useful once history is kept (the backfill), and mostly for popular routes.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>3. Matching partner routes with c2c</h2>
+  <p class="prose">The dev database extract has only 1,757 summits and 5,755 routes, too thin for this test, so the production API was queried instead. Sample: the 33 skitour topos, 113 gulliver routes, 8 bivouak topos and 62 gipfelbuch routes of the recordings, plus the summit hints of 117 on-ice.it and 14 skitourenportal.eu outings (347 items).</p>
+  <h3>Strategies tried</h3>
+  <ul class="prose">
+    <li><b>Name (existing <code>summit_match</code> rules).</b> Folded full name, within 50 m of the partner altitude; else the short name, when an altitude is given; two or more candidates means no match. Candidates came from c2c <code>/search</code> (summits and passes).</li>
+    <li><b>Name near a point.</b> The same rules, limited to summits and passes within 5 km of the partner's summit or start point (<code>/waypoints?bbox</code>). This fixes homonyms and misses from the search engine.</li>
+    <li><b>Geo.</b> The nearest c2c summit or pass within 300 m of the partner summit coordinates, with a name-similarity check.</li>
+    <li><b>Start.</b> A c2c access waypoint within 300 m of the partner start point.</li>
+    <li><b>Route.</b> The c2c routes of the matched summit, for the outing's activity, scored by token overlap between the partner “way” (title minus summit, plus start name) and the c2c route title. Accepted at ≥ 0.5, at least 0.15 ahead of the next candidate.</li>
+  </ul>
+
+  <h3>Summit level: any strategy</h3>
+  <div class="table"><table class="bars">
+    <thead><tr><th>Source</th><th class="n">Items</th><th class="n">Matched</th><th>Rate</th><th>What drives it</th></tr></thead>
+    <tbody>
+      <tr><td>skitour.fr topos</td><td class="n">33</td><td class="n">33</td><td><span class="bar" style="width:100px"></span>100%</td><td>Summit name, altitude and coordinates given by the site</td></tr>
+      <tr><td>gulliver.it, route looked up (ski)</td><td class="n">24</td><td class="n">14</td><td><span class="bar" style="width:58px"></span>58%</td><td>Italian names parsed from “Sises (Monte) da Sestriere”; c2c often has the French or other form, or lacks the summit</td></tr>
+      <tr><td>gulliver.it, slug title only</td><td class="n">89</td><td class="n">8</td><td><span class="bar" style="width:9px"></span>9%</td><td>Route not looked up yet: title rebuilt from the URL. Many are crags or hiking loops.</td></tr>
+      <tr><td>gipfelbuch.ch</td><td class="n">62</td><td class="n">31</td><td><span class="bar" style="width:50px"></span>50%</td><td>Many small Swiss and Austrian hiking summits are not in c2c</td></tr>
+      <tr><td>bivouak.net</td><td class="n">8</td><td class="n">4</td><td><span class="bar" style="width:50px"></span>50%</td><td>Half the topos are hiking, paragliding or MTB places</td></tr>
+      <tr><td>skitourenportal.eu</td><td class="n">14</td><td class="n">5</td><td><span class="bar" style="width:36px"></span>36%</td><td>Summit only when the title ends with an altitude</td></tr>
+      <tr><td>on-ice.it</td><td class="n">117</td><td class="n">21</td><td><span class="bar" style="width:18px"></span>18%</td><td>No coordinates; many rock routes on crags, not summits</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>Confidence: do the signals agree?</h3>
+  <div class="table"><table>
+    <thead><tr><th>Check</th><th class="n">Result</th><th>Reading</th></tr></thead>
+    <tbody>
+      <tr><td>Name match vs nearest summit ≤ 300 m (skitour)</td><td class="n">27 / 27 agree</td><td><span class="pill good">high</span> No false match where both exist. Median distance 14 m.</td></tr>
+      <tr><td>Name near a point vs search name match (all sources)</td><td class="n">67 / 67 agree</td><td><span class="pill good">high</span> The 5 km limit adds 3 matches, removes none and contradicts none.</td></tr>
+      <tr><td>Name match vs nearest summit (gipfelbuch, bivouak, skitourenportal)</td><td class="n">28 / 28 agree</td><td><span class="pill good">high</span></td></tr>
+      <tr><td>gipfelbuch name match 1.5–4 km from the partner map point</td><td class="n">5 / 29</td><td><span class="pill warn">expected</span> Same name and altitude to the metre (Napf 1408/1410, Piz Corvatsch 3451). The gipfelbuch map is on the route, not the summit, so position alone would miss these.</td></tr>
+      <tr><td>Ambiguous names (2+ candidates)</td><td class="n">8 / 347</td><td><span class="pill good">rare</span> For example, Côte Belle and Pointe du Col. Geo resolved both skitour cases.</td></tr>
+      <tr><td>Name found, but not on a summit or pass</td><td class="n">10 / 347</td><td><span class="pill warn">type</span> Huts, access points, crags (<code>climbing_outdoor</code>). A route can end on a hut or a crag: the link should allow any waypoint type.</td></tr>
+      <tr><td>Start point: c2c access waypoint within 300 m</td><td class="n">skitour 23/31 · gulliver 11/24</td><td><span class="pill warn">medium</span> A useful second signal, but not unique: several routes share a car park.</td></tr>
+      <tr><td>Manual check of the 21 on-ice.it name matches</td><td class="n">21 / 21 plausible</td><td><span class="pill good">high</span> Exact names (Pizzo Coca, Monte Pelmo, Tofana di Rozes...). With no coordinates, recall is the problem, not precision.</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>Route level: c2c routes of the matched summit</h3>
+  <div class="cols">
+    <div>
+      <p>Of the 92 partner routes whose summit matched (skitour 33, gipfelbuch 35, gulliver 20, bivouak 4), 14 got a confident route candidate:</p>
+      <ul>
+        <li><span class="pill good">7 correct</span> Pointe de la Réchasse “par le col de la Vanoise” → “voie normale via le Col de la Vanoise”; Tête Pelouse; Pointe de Merdassier; Dent de Crolles “Pas de l'Oeille”; La Scia; Pointe du Col NE; Mont Revard.</li>
+        <li><span class="pill warn">4 plausible</span> Croix de Chamrousse “par les pistes” → “Depuis Chamrousse - Le Recoin”; Tête de Véret; Mongioie; Sigriswiler Rothorn.</li>
+        <li><span class="pill bad">3 doubtful or wrong</span> Col de Longet → “Le Queyron : Par le Vallon de Longet” (another summit); Côte Belle “face NW” → “Arête NW”; Tête de Balme “versant S” → “Par les pistes du Tour”.</li>
+      </ul>
+      <p class="note">One more scored 1.0 but was refused by the margin rule: Col du Sabot “versant SW” and “Côte Mouton : Versant SW” were tied.</p>
+    </div>
+    <div>
+      <p>Why route matching is weak:</p>
+      <ul>
+        <li>The c2c routes of a summit for the activity: median 5 for skitour summits, 1 for gipfelbuch and gulliver summits, none at all for 18 of the 92.</li>
+        <li>Names describe different things: an aspect (“versant S”), a start (“depuis Vernant”) or a way (“par les pistes”). Generic words like “versant”, “face” and “normale” are shared by unrelated routes.</li>
+        <li>Partner routes are often variants c2c merges, or the reverse. Even a human cannot decide some cases without a map and a track.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>4. Data model options</h2>
+  <div class="table"><table>
+    <thead><tr><th>Option</th><th>What it gives</th><th>Cost and risk</th></tr></thead>
+    <tbody>
+      <tr><td><b>A. <code>partner_routes</code> standalone</b> (the PR)</td><td>Groups the outings of one partner route; titles and links in the API; the base for any later linking</td><td>Low. Gipfelbuch keys are names (a renamed route makes a new row). Nothing links to c2c yet.</td></tr>
+      <tr><td><b>B. + <code>partner_route_waypoints</code></b> (route_id, waypoint document_id, <code>method</code>, <code>confidence</code>, <code>status</code>: auto / confirmed / rejected, checked_at)</td><td>Partner outings and conditions on c2c summit pages; per-summit aggregates; “where did people go this week” by c2c area</td><td>Medium. A matching job reusing <code>partner_locations</code>. Must react to waypoint merges and redirects (<code>redirects_to</code>), and re-run when c2c gets new summits. A rejected status keeps a bad match from coming back.</td></tr>
+      <tr><td><b>C. + <code>partner_route_c2c_routes</code></b>, same columns</td><td>Partner outings on c2c route pages; route-level condition history</td><td>High. 15% recall and about 50–80% precision automatically, so it needs a human queue. Route merges and splits on both sides. A wrong link puts wrong conditions next to a route: a safety concern for ski touring.</td></tr>
+      <tr><td><b>D. No link table: geo query</b></td><td>“Recent partner outings near this summit” from <code>partner_outings.geom</code> within, say, 500 m of the waypoint (summit coordinates or <code>summit_match</code>)</td><td>Lowest; no new data. Misses gipfelbuch (map on the route) and outings with an approximate point (<code>area_centroid</code>). Cannot be corrected by hand.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>5. Benefits, costs and risks</h2>
+  <div class="cols">
+    <div>
+      <h3>UX benefits</h3>
+      <ul>
+        <li>On a c2c summit page: recent partner outings and their conditions (snow line, date, rating), next to the c2c outings. This is the strongest case and needs only option B or D.</li>
+        <li>Aggregate conditions per summit across sites, for example “6 reports in 7 days on Pic du Lac Blanc”.</li>
+        <li>On metaskirando: group outings by summit or route, and link to the c2c topo when one is known.</li>
+        <li>For contributors: partner topos with no c2c counterpart point to gaps in the c2c guidebook (half of the gipfelbuch and gulliver summits).</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Maintenance cost</h3>
+      <ul>
+        <li>One matching pass per new partner route (rare once history is in), and a periodic re-match of unmatched routes as c2c grows.</li>
+        <li>Follow c2c merges and redirects. Waypoint merges happen weekly in production.</li>
+        <li>Adapter drift: gipfelbuch name keys and the skitour topo field depend on page and API layouts, already watched by <code>shapes</code> and the live tests.</li>
+        <li>A small moderation UI for option C, or for disputed links in B, if manual validation is wanted.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>False-match risk</h3>
+      <ul>
+        <li>Summits: low when an independent signal confirms (coordinates within 300 m, or name plus altitude within 50 m). Medium for name-only sources (on-ice.it), where homonyms were rare in this sample (8/347 ambiguous) but are a real case in the Alps.</li>
+        <li>Routes: high. 3 of 14 confident candidates were wrong; a fixed threshold cannot fix that.</li>
+        <li>The partner link itself can be wrong (the author picks the topo, as in skitour outing 188900).</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="prose">
+  <h2>6. Proposed path</h2>
+  <ol>
+    <li>Merge <code>partner_routes</code> (PR #2792). It is cheap, useful by itself, and the prerequisite for anything below.</li>
+    <li>If summit pages should show partner conditions soon, start with option D (geo query) behind a feature flag, and measure usage.</li>
+    <li>Then add option B: <code>partner_route_waypoints</code> with <code>method</code>, <code>confidence</code> and <code>status</code>, filled automatically only when two signals agree (name rules and position within 300 m, or name plus altitude within 50 m for sources without coordinates). Leave everything else unlinked, or in a review list. Use the skitour and bivouak summit ids as a third signal: a confirmed summit id maps every later topo of that summit.</li>
+    <li>Do not build option C now. Revisit it when there is a moderation surface, or let users confirm a suggested c2c route from a partner outing.</li>
+  </ol>
+</section>
+
+<section class="prose">
+  <h2>Method and limits</h2>
+  <ul class="note">
+    <li>Small samples, a few days of outings: rates are indicative (±10 points), not estimates for the whole sites. Skitour topo pages were read for summit coordinates (33). gulliver.it answers a Cloudflare challenge from this sandbox, so only its recording (126 reports, 24 looked-up routes) was used.</li>
+    <li>Name matching through the c2c search engine misses some names (for example “Monte Sises” gave no waypoint). The 5 km near-point variant and the real job, which scans every title, would do somewhat better.</li>
+    <li>Precision was checked by hand for route candidates (14) and on-ice.it matches (21). Summit precision elsewhere rests on the agreement of name and position.</li>
+    <li>Scripts and cached answers stay in the session scratchpad. They were not committed: they hold partner page captures.</li>
+  </ul>
+</section>
+</div>
+
+</body></html>

@@ -1,0 +1,3607 @@
+From 192487d201d4224f94745c4c8347801eb38ec18a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 28 Nov 2026 18:21:41 +0000
+Subject: [PATCH 1/8] feat(partners): store the routes of the partner outings
+
+When a partner site gives the route of a report an identity of its own,
+the adapter adds it to the outing (`HarvestedOuting.routes`) and the job
+upserts it into the new `partner_routes` table, one row per (source,
+external_id), shared by the outings of the same route.
+`partner_outing_routes` links each outing to its route(s).
+
+- skitour.fr: the topos linked to the outing (`topos[]`, id and name)
+- gulliver.it: the itinerary of the report (`comment_post_ID`), with its
+  page and start point
+- bivouak.net: the topo of the breadcrumb of the detail page
+- gipfelbuch.ch: the route named under the summit in the listing, keyed
+  by its folded names (the route id is only on the report page)
+- skitourenportal.eu and on-ice.it have no route concept: no route
+
+`GET /partner-outings` gives each item `routes: [{title, url}]`.
+
+The fixtures get the fields read: skitour topos from the public outing
+pages (the sandbox key was rejected), bivouak and gipfelbuch detail pages
+re-trimmed from the live pages, the gipfelbuch listing completed with the
+route names of the live report pages.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Ct7g9T8ANJAHDDzNJKngHn
+---
+ .../versions/d7a3c9e1f5b2_partner_routes.py   |  89 ++++++
+ c2corg_api/jobs/harvest_partner_outings.py    |   2 +
+ c2corg_api/jobs/partner_routes.py             | 146 ++++++++++
+ c2corg_api/models/partner_outing.py           |  77 +++++
+ c2corg_api/partners/model.py                  |  27 ++
+ c2corg_api/partners/normalise.py              |  40 +++
+ c2corg_api/partners/sources/bivouak.py        |  41 ++-
+ c2corg_api/partners/sources/gipfelbuch.py     |  99 ++++++-
+ c2corg_api/partners/sources/gulliver.py       |  30 ++
+ c2corg_api/partners/sources/skitour.py        |  34 ++-
+ .../snapshots/partner_outings_listing.json    |   6 +
+ .../partner_outings_listing_filtered.json     |   6 +
+ .../tests/contract/test_partner_outings.py    |  18 ++
+ c2corg_api/tests/jobs/test_partner_routes.py  | 273 ++++++++++++++++++
+ .../partners/fixtures/bivouak/manifest.json   |   1 +
+ .../partners/fixtures/bivouak/shape.json      |   8 +
+ .../fixtures/bivouak/sortie_29958.html        |   5 +
+ .../bivouak/sortie_30061_belle_descente.html  |   5 +
+ .../bivouak/sortie_30876_col_espone_vtt.html  |   5 +
+ .../fixtures/bivouak/sortie_30883.html        |   5 +
+ .../bivouak/sortie_30885_tour_angle_est.html  |   5 +
+ .../fixtures/bivouak/sortie_30887.html        |   5 +
+ .../fixtures/bivouak/sortie_30888.html        |   5 +
+ .../bivouak/sortie_30889_rocher_walkyrie.html |   5 +
+ .../partners/fixtures/gipfelbuch/2355191.html |  15 +
+ .../partners/fixtures/gipfelbuch/2355201.html |  15 +
+ .../partners/fixtures/gipfelbuch/2355342.html |  15 +
+ .../partners/fixtures/gipfelbuch/2355344.html |  15 +
+ .../partners/fixtures/gipfelbuch/2355347.html |  15 +
+ .../partners/fixtures/gipfelbuch/2355353.html |  15 +
+ .../partners/fixtures/gipfelbuch/2355384.html |  15 +
+ .../partners/fixtures/gipfelbuch/2355394.html |  15 +
+ .../partners/fixtures/gipfelbuch/2355399.html |  15 +
+ .../partners/fixtures/gipfelbuch/2355403.html |  15 +
+ .../partners/fixtures/gipfelbuch/2355404.html |  15 +
+ .../partners/fixtures/gipfelbuch/2355428.html |  15 +
+ .../partners/fixtures/gipfelbuch/2355522.html |  15 +
+ .../partners/fixtures/gipfelbuch/2355569.html |  15 +
+ .../partners/fixtures/gipfelbuch/2355583.html |  15 +
+ .../fixtures/gipfelbuch/manifest.json         |   1 +
+ .../partners/fixtures/gipfelbuch/shape.json   |  46 ++-
+ .../fixtures/gipfelbuch/uebersicht.html       | 195 +++++++++++++
+ .../partners/fixtures/skitour/manifest.json   |   1 +
+ .../partners/fixtures/skitour/shape.json      |   8 +-
+ .../fixtures/skitour/sorties_c1_l200_p1.json  | 180 ++++++++++--
+ c2corg_api/tests/partners/test_bivouak.py     |  69 ++++-
+ .../tests/partners/test_fixtures_licence.py   |   4 +-
+ c2corg_api/tests/partners/test_gipfelbuch.py  |  93 +++++-
+ c2corg_api/tests/partners/test_gulliver.py    |  49 +++-
+ c2corg_api/tests/partners/test_skitour.py     |  55 +++-
+ .../tests/views/test_partner_outings.py       |  50 +++-
+ c2corg_api/views/partner_outings.py           |  31 +-
+ c2corg_api/web/openapi.py                     |  14 +
+ docs/partner-outings.md                       |  21 ++
+ 54 files changed, 1919 insertions(+), 60 deletions(-)
+ create mode 100644 alembic_migration/versions/d7a3c9e1f5b2_partner_routes.py
+ create mode 100644 c2corg_api/jobs/partner_routes.py
+ create mode 100644 c2corg_api/tests/jobs/test_partner_routes.py
+
+diff --git a/alembic_migration/versions/d7a3c9e1f5b2_partner_routes.py b/alembic_migration/versions/d7a3c9e1f5b2_partner_routes.py
+new file mode 100644
+index 00000000..4b21cf59
+--- /dev/null
++++ b/alembic_migration/versions/d7a3c9e1f5b2_partner_routes.py
+@@ -0,0 +1,89 @@
++"""Partner routes: the routes (itineraries, topos) of the partner outings.
++
++`partner_routes` holds one row per route of a partner site that gives its
++routes an identity (skitour.fr topos, gulliver.it itineraries, bivouak.net
++topos, gipfelbuch.ch routes); `partner_outing_routes` links each partner outing
++to the route(s) it followed. Not linked to the c2c documents.
++
++Revision ID: d7a3c9e1f5b2
++Revises: c4e8a2f6d1b3
++Create Date: 2026-12-08 09:00:00.000000
++
++"""
++
++import sqlalchemy as sa
++from alembic import op
++from geoalchemy2 import Geometry
++
++# revision identifiers, used by Alembic.
++revision = 'd7a3c9e1f5b2'
++down_revision = 'c4e8a2f6d1b3'
++branch_labels = None
++depends_on = None
++
++GEOM_QUALITIES = ('summit', 'start', 'none')
++
++
++def upgrade():
++    op.create_table(
++        'partner_routes',
++        sa.Column('id', sa.Integer, primary_key=True),
++        sa.Column('source', sa.String(32), nullable=False),
++        sa.Column('external_id', sa.String(128), nullable=False),
++        sa.Column('title', sa.String(300), nullable=False),
++        sa.Column('url', sa.String(500)),
++        sa.Column('summit_name', sa.String(200)),
++        sa.Column('elevation_max', sa.SmallInteger),
++        sa.Column(
++            'geom', Geometry(geometry_type='POINT', srid=3857, spatial_index=False)
++        ),
++        sa.Column('geom_quality', sa.String(16), nullable=False, server_default='none'),
++        sa.Column(
++            'first_seen_at',
++            sa.DateTime(timezone=True),
++            nullable=False,
++            server_default=sa.func.now(),
++        ),
++        sa.Column(
++            'fetched_at',
++            sa.DateTime(timezone=True),
++            nullable=False,
++            server_default=sa.func.now(),
++        ),
++        sa.UniqueConstraint(
++            'source', 'external_id', name='uq_partner_routes_source_external_id'
++        ),
++        sa.CheckConstraint(
++            'geom_quality IN ({})'.format(', '.join(f"'{q}'" for q in GEOM_QUALITIES)),
++            name='partner_routes_geom_quality_check',
++        ),
++        schema='guidebook',
++    )
++    op.create_table(
++        'partner_outing_routes',
++        sa.Column(
++            'outing_id',
++            sa.Integer,
++            sa.ForeignKey('guidebook.partner_outings.id', ondelete='CASCADE'),
++            primary_key=True,
++        ),
++        sa.Column(
++            'route_id',
++            sa.Integer,
++            sa.ForeignKey('guidebook.partner_routes.id', ondelete='CASCADE'),
++            primary_key=True,
++        ),
++        sa.Column('position', sa.SmallInteger, nullable=False, server_default='0'),
++        schema='guidebook',
++    )
++    op.create_index(
++        'partner_outing_routes_route_id_idx',
++        'partner_outing_routes',
++        ['route_id'],
++        schema='guidebook',
++    )
++
++
++def downgrade():
++    op.drop_table('partner_outing_routes', schema='guidebook')
++    op.drop_table('partner_routes', schema='guidebook')
+diff --git a/c2corg_api/jobs/harvest_partner_outings.py b/c2corg_api/jobs/harvest_partner_outings.py
+index 1224dffd..b879f079 100644
+--- a/c2corg_api/jobs/harvest_partner_outings.py
++++ b/c2corg_api/jobs/harvest_partner_outings.py
+@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
+ from c2corg_api.harvest.harvester import Harvester, Payload, Stored
+ from c2corg_api.harvest.policy import Policy
+ from c2corg_api.jobs.partner_locations import resolve_locations
++from c2corg_api.jobs.partner_routes import upsert_routes
+ from c2corg_api.jobs.partner_tracks import harvest_tracks, track_transport
+ from c2corg_api.models import DBSession, schema
+ from c2corg_api.models.partner_outing import (
+@@ -506,6 +507,7 @@ def _store(session, result, shift, now, settings, skipped, lookups):
+     if located:
+         log.info('Partner outings located from their hints: %s', dict(located))
+     ids = upsert_outings(session, kept, now, area_ids)
++    upsert_routes(session, kept, now)
+     assign_areas(session, ids)
+     return len(ids)
+ 
+diff --git a/c2corg_api/jobs/partner_routes.py b/c2corg_api/jobs/partner_routes.py
+new file mode 100644
+index 00000000..cba772d8
+--- /dev/null
++++ b/c2corg_api/jobs/partner_routes.py
+@@ -0,0 +1,146 @@
++"""Store the routes of the partner outings (`partner_routes`) and their links.
++
++The adapters give an outing the route(s) it followed (`HarvestedOuting.routes`)
++when the site has a route of its own (skitour.fr topos, gulliver.it
++itineraries, bivouak.net topos, gipfelbuch.ch routes). After the outings are
++upserted, the job upserts their routes by `(source, external_id)`, so that the
++outings of one route share a row, and links each outing to its routes
++(`partner_outing_routes`).
++"""
++
++from sqlalchemy import delete, func, null, select, tuple_
++from sqlalchemy.dialects.postgresql import insert
++
++from c2corg_api.models.partner_outing import (
++    PartnerOuting,
++    PartnerOutingRoute,
++    PartnerRoute,
++)
++
++BATCH_SIZE = 500
++# the fields of a route a later sighting fills when an earlier one had none
++_OPTIONAL = ('url', 'summit_name', 'elevation_max', 'lon', 'lat')
++
++
++def _merge(routes):
++    """Return one dict per route, the fields of all its sightings in the run.
++
++    The first sighting gives the title; a field it lacks is taken from a later
++    one (the url of a gipfelbuch route is only on some of its reports).
++    """
++    merged = {}
++    for source, route in routes:
++        key = (source, route.external_id)
++        values = merged.get(key)
++        if values is None:
++            merged[key] = {
++                'source': source,
++                'external_id': route.external_id,
++                'title': route.title,
++                'geom_quality': route.geom_quality,
++                **{name: getattr(route, name) for name in _OPTIONAL},
++            }
++            continue
++        for name in _OPTIONAL:
++            if values[name] is None and getattr(route, name) is not None:
++                values[name] = getattr(route, name)
++                if name == 'lon':
++                    values['geom_quality'] = route.geom_quality
++    return list(merged.values())
++
++
++def _row(values, now):
++    lon, lat = values.pop('lon'), values.pop('lat')
++    if lon is not None and lat is not None:
++        geom = func.ST_Transform(
++            func.ST_SetSRID(func.ST_MakePoint(lon, lat), 4326), 3857
++        )
++    else:
++        geom = null()
++        values['geom_quality'] = 'none'
++    return {**values, 'geom': geom, 'fetched_at': now}
++
++
++def _upsert_batch(session, routes, now):
++    """Upsert the routes; return {(source, external_id): id}."""
++    statement = insert(PartnerRoute).values([_row(dict(r), now) for r in routes])
++    stored = PartnerRoute.__table__.c
++    excluded = statement.excluded
++    statement = statement.on_conflict_do_update(
++        constraint='uq_partner_routes_source_external_id',
++        set_={
++            'title': excluded.title,
++            'url': func.coalesce(excluded.url, stored.url),
++            'summit_name': func.coalesce(excluded.summit_name, stored.summit_name),
++            'elevation_max': func.coalesce(
++                excluded.elevation_max, stored.elevation_max
++            ),
++            'geom': func.coalesce(excluded.geom, stored.geom),
++            'geom_quality': func.coalesce(
++                func.nullif(excluded.geom_quality, 'none'), stored.geom_quality
++            ),
++            'fetched_at': excluded.fetched_at,
++        },
++    ).returning(PartnerRoute.id, PartnerRoute.source, PartnerRoute.external_id)
++    return {(row.source, row.external_id): row.id for row in session.execute(statement)}
++
++
++def _outing_ids(session, keys):
++    """Return {(source, external_id): id} of the stored outings."""
++    rows = session.execute(
++        select(PartnerOuting.id, PartnerOuting.source, PartnerOuting.external_id).where(
++            tuple_(PartnerOuting.source, PartnerOuting.external_id).in_(keys)
++        )
++    )
++    return {(row.source, row.external_id): row.id for row in rows}
++
++
++def upsert_routes(session, outings, now):
++    """Upsert the routes of the outings and link the outings to them.
++
++    The outings must be stored already. A known route keeps its id and
++    `first_seen_at`; its title is updated, and a field the new sighting lacks
++    (url, summit, elevation, position) keeps its stored value. The links of an
++    outing that names routes are replaced by those of this run; an outing that
++    names none this run keeps its links (its detail page may just not have been
++    read this time). Returns the number of routes upserted. Does not commit.
++    """
++    # one statement cannot update a row twice: the last occurrence wins, as in
++    # upsert_outings
++    unique = {(o.source, o.external_id): o for o in outings if o.routes}
++    if not unique:
++        return 0
++    routes = _merge((o.source, route) for o in unique.values() for route in o.routes)
++    route_ids = {}
++    for start in range(0, len(routes), BATCH_SIZE):
++        route_ids.update(
++            _upsert_batch(session, routes[start : start + BATCH_SIZE], now)
++        )
++
++    keys = list(unique)
++    outing_ids = {}
++    for start in range(0, len(keys), BATCH_SIZE):
++        outing_ids.update(_outing_ids(session, keys[start : start + BATCH_SIZE]))
++    links = {}
++    for key, outing in unique.items():
++        outing_id = outing_ids.get(key)
++        if outing_id is None:
++            continue
++        for position, route in enumerate(outing.routes):
++            route_id = route_ids[(outing.source, route.external_id)]
++            links.setdefault((outing_id, route_id), position)
++    session.execute(
++        delete(PartnerOutingRoute).where(
++            PartnerOutingRoute.outing_id.in_(list(outing_ids.values()))
++        )
++    )
++    if links:
++        session.execute(
++            insert(PartnerOutingRoute).values(
++                [
++                    {'outing_id': o, 'route_id': r, 'position': p}
++                    for (o, r), p in links.items()
++                ]
++            )
++        )
++    return len(route_ids)
+diff --git a/c2corg_api/models/partner_outing.py b/c2corg_api/models/partner_outing.py
+index cccf9309..2c35bae3 100644
+--- a/c2corg_api/models/partner_outing.py
++++ b/c2corg_api/models/partner_outing.py
+@@ -6,6 +6,7 @@ from sqlalchemy import (
+     Column,
+     Date,
+     DateTime,
++    ForeignKey,
+     ForeignKeyConstraint,
+     Index,
+     Integer,
+@@ -125,6 +126,82 @@ class PartnerOuting(Base):
+     )
+ 
+ 
++# how the position of a partner route is known: given by the partner, at the
++# summit or at the start of the route, or unknown
++ROUTE_GEOM_QUALITIES = ('summit', 'start', 'none')
++
++
++class PartnerRoute(Base):
++    """The route (itinerary, "topo") of partner outings, as the partner names it.
++
++    One row per route of a partner site that gives its routes an identity
++    (skitour.fr topos, gulliver.it itineraries, bivouak.net topos, gipfelbuch.ch
++    routes), upserted with the outings that follow it: several outings of the
++    same route share the row. Not linked to the c2c routes or waypoints (yet):
++    the partner's own identity of the route only.
++    """
++
++    __tablename__ = 'partner_routes'
++    __table_args__ = (
++        UniqueConstraint(
++            'source', 'external_id', name='uq_partner_routes_source_external_id'
++        ),
++        CheckConstraint(
++            _in_list('geom_quality', ROUTE_GEOM_QUALITIES),
++            name='partner_routes_geom_quality_check',
++        ),
++        {'schema': schema},
++    )
++
++    id = Column(Integer, primary_key=True)
++    source = Column(String(32), nullable=False)
++    # the id of the route on the site ('4213'), or a key made of its names
++    # when the site gives no id where it is read (gipfelbuch: 'name:...')
++    external_id = Column(String(128), nullable=False)
++    title = Column(String(300), nullable=False)
++    # the route page on the partner site, when known
++    url = Column(String(500))
++    summit_name = Column(String(200))
++    elevation_max = Column(SmallInteger)
++    geom = Column(Geometry(geometry_type='POINT', srid=3857, spatial_index=False))
++    geom_quality = Column(
++        String(16), nullable=False, default='none', server_default='none'
++    )
++    first_seen_at = Column(
++        DateTime(timezone=True), nullable=False, server_default=func.now()
++    )
++    fetched_at = Column(
++        DateTime(timezone=True), nullable=False, server_default=func.now()
++    )
++
++
++class PartnerOutingRoute(Base):
++    """The link of a partner outing to the route(s) it followed.
++
++    Usually one route per outing; a skitour.fr outing can link several topos
++    (`position` keeps their order, 0 for the main one). Deleted with the outing
++    or the route.
++    """
++
++    __tablename__ = 'partner_outing_routes'
++    __table_args__ = (
++        Index('partner_outing_routes_route_id_idx', 'route_id'),
++        {'schema': schema},
++    )
++
++    outing_id = Column(
++        Integer,
++        ForeignKey(f'{schema}.partner_outings.id', ondelete='CASCADE'),
++        primary_key=True,
++    )
++    route_id = Column(
++        Integer,
++        ForeignKey(f'{schema}.partner_routes.id', ondelete='CASCADE'),
++        primary_key=True,
++    )
++    position = Column(SmallInteger, nullable=False, default=0, server_default=text('0'))
++
++
+ # the state of a partner track: read (`ok`), to try again (`failed`: the site
+ # failed), or not usable (`invalid`: not a GPX, too big, no line; tried again
+ # only when the outing links to another file)
+diff --git a/c2corg_api/partners/model.py b/c2corg_api/partners/model.py
+index 5c13014c..3e8c8821 100644
+--- a/c2corg_api/partners/model.py
++++ b/c2corg_api/partners/model.py
+@@ -40,6 +40,29 @@ class RateLimit:
+     timeout_s: float
+ 
+ 
++@dataclass(frozen=True, slots=True)
++class HarvestedRoute:
++    """The route (itinerary, "topo") an outing followed, as its partner names it.
++
++    Only for the sites that give a route its own identity: a skitour.fr topo,
++    a gulliver.it itinerary, a bivouak.net topo, a gipfelbuch.ch route.
++    `external_id` is unique within the source: the id of the site, or (when the
++    site gives the route no id where we read it) a key made of its names
++    (`name:...`, see the adapter). The route is upserted by `(source,
++    external_id)`: the outings of the same route share one row.
++    """
++
++    external_id: str  # <= 128 chars
++    title: str  # plain text, <= 300 chars
++    url: str | None = None  # the route page on the partner site
++    summit_name: str | None = None
++    elevation_max: int | None = None
++    lon: float | None = None  # WGS 84
++    lat: float | None = None
++    # what lon / lat are: 'summit', 'start' or 'none' (as GeomQuality)
++    geom_quality: GeomQuality = 'none'
++
++
+ @dataclass(frozen=True, slots=True)
+ class HarvestedOuting:
+     """An outing as published by a partner site, normalised."""
+@@ -81,6 +104,10 @@ class HarvestedOuting:
+     # alpha-2) and `region` against the areas. Adapters fill what they know.
+     summit_name: str | None = None
+     country: str | None = None
++    # the route(s) the outing followed, the main one first (a skitour.fr outing
++    # can link several topos). Empty when the site has no route concept
++    # (skitourenportal.eu, on-ice.it) or the outing names none.
++    routes: tuple[HarvestedRoute, ...] = ()
+ 
+ 
+ @dataclass(frozen=True, slots=True)
+diff --git a/c2corg_api/partners/normalise.py b/c2corg_api/partners/normalise.py
+index 3b7051bb..4cd11544 100644
+--- a/c2corg_api/partners/normalise.py
++++ b/c2corg_api/partners/normalise.py
+@@ -8,6 +8,7 @@ from collections.abc import Iterable
+ from zoneinfo import ZoneInfo
+ 
+ from c2corg_api.models.common.attributes import orientation_types, ski_ratings
++from c2corg_api.partners.model import HarvestedRoute
+ 
+ # source -> source activity code -> (c2c activities, steep). The skitour
+ # activities are handled in its adapter (all skitouring, steep from the rating).
+@@ -195,3 +196,42 @@ def to_int(value):
+     if isinstance(value, float):
+         return round(value) if math.isfinite(value) else None
+     return None
++
++
++ROUTE_ID_MAX_LENGTH = 128
++
++
++def route(
++    external_id,
++    title,
++    url=None,
++    summit_name=None,
++    elevation_max=None,
++    lon=None,
++    lat=None,
++    geom_quality='none',
++):
++    """Return a `HarvestedRoute`, or None without an id or a title.
++
++    The title and the summit are cleaned (HTML, spaces), the id is stripped;
++    unusable coordinates are dropped (the quality then is 'none'), as is an
++    elevation that is not plausible.
++    """
++    external_id = str(external_id).strip() if external_id is not None else ''
++    title = clean_text(title, 300)
++    if not external_id or len(external_id) > ROUTE_ID_MAX_LENGTH or not title:
++        return None
++    elevation = to_int(elevation_max)
++    if not valid_lonlat(lon, lat):
++        lon = lat = None
++        geom_quality = 'none'
++    return HarvestedRoute(
++        external_id=external_id,
++        title=title,
++        url=url or None,
++        summit_name=clean_text(summit_name, 200) or None,
++        elevation_max=elevation if elevation and 0 < elevation < 9000 else None,
++        lon=lon,
++        lat=lat,
++        geom_quality=geom_quality,
++    )
+diff --git a/c2corg_api/partners/sources/bivouak.py b/c2corg_api/partners/sources/bivouak.py
+index b35a07c2..5936a236 100644
+--- a/c2corg_api/partners/sources/bivouak.py
++++ b/c2corg_api/partners/sources/bivouak.py
+@@ -91,6 +91,7 @@ _DATE = re.compile(r'(\d{2})-(\d{2})-(\d{4})')
+ _NUMBER = re.compile(r'^\s*(\d+)')
+ _SUMMIT_IN_TITLE = re.compile(r'\s\(([^()]+)\)\s*$')
+ _SORTIE = re.compile(r'sortie-(\d+)')
++_TOPO = re.compile(r'/topo-(\d+)-')
+ 
+ CARD = 'article.post_sortie'
+ ITEM = 'item'
+@@ -154,6 +155,7 @@ class BivouakAdapter:
+         'sortie': [
+             '.bk-crumbs a[href*="massif-"]',
+             '.bk-crumbs a[href*="sommet-"]',
++            '.bk-crumbs a[href*="/topo-"]',
+             '.bk-viewer[data-lat][data-lng]',
+         ],
+     }
+@@ -394,6 +396,9 @@ class _Run:
+             if detail.get('massif'):
+                 values['region'] = detail['massif']
+             lat, lng = detail.get('lat'), detail.get('lng')
++            route = _route(detail)
++            if route is not None:
++                values['routes'] = (route,)
+             if normalise.valid_lonlat(lng, lat):
+                 values.update(
+                     lon=lng,
+@@ -440,9 +445,32 @@ def turns(lists):
+         index += 1
+ 
+ 
++def _route(detail):
++    """Return the route (the topo of the outing) of a detail dict, or None.
++
++    The breadcrumb names the way only ("Depuis l'Aiguille du Midi."): the title
++    is '<summit> - <way>' when the topo has a summit. The map is centred on the
++    summit of the topo when there is one: it is the position of the route then.
++    """
++    topo = detail.get('topo')
++    if not isinstance(topo, dict):
++        return None
++    summit = detail.get('summit')
++    way = topo.get('title')
++    return normalise.route(
++        topo.get('id'),
++        f'{summit} - {way}' if summit and way else way,
++        url=topo.get('url'),
++        summit_name=summit,
++        lon=detail.get('lng') if summit else None,
++        lat=detail.get('lat') if summit else None,
++        geom_quality='summit',
++    )
++
++
+ def _extract_detail(text):
+-    """Return the dict to cache for a detail page: summit, massif and the map centre."""
+-    detail = {'lat': None, 'lng': None, 'summit': None, 'massif': None}
++    """Return the dict to cache for a detail page: summit, massif, topo, map centre."""
++    detail = {'lat': None, 'lng': None, 'summit': None, 'massif': None, 'topo': None}
+     if text is None:
+         return detail
+     soup = htmlparse.parse(text)
+@@ -451,6 +479,15 @@ def _extract_detail(text):
+     viewer = soup.select_one('.bk-viewer[data-lat][data-lng]')
+     detail['summit'] = normalise.clean_text(htmlparse.text_of(summit), 200) or None
+     detail['massif'] = normalise.clean_text(htmlparse.text_of(massif), 200) or None
++    topo = soup.select_one('.bk-crumbs a[href*="/topo-"]')
++    match = _TOPO.search(str(topo.get('href', ''))) if topo is not None else None
++    title = normalise.clean_text(htmlparse.text_of(topo), 300) if match else ''
++    if match and title:
++        detail['topo'] = {
++            'id': match.group(1),
++            'title': title,
++            'url': urljoin(LIST_URL, topo['href']),
++        }
+     if viewer is not None:
+         lat, lng = _float(viewer.get('data-lat')), _float(viewer.get('data-lng'))
+         if normalise.valid_lonlat(lng, lat):
+diff --git a/c2corg_api/partners/sources/gipfelbuch.py b/c2corg_api/partners/sources/gipfelbuch.py
+index b4814709..eac2b6e3 100644
+--- a/c2corg_api/partners/sources/gipfelbuch.py
++++ b/c2corg_api/partners/sources/gipfelbuch.py
+@@ -9,15 +9,22 @@ it is read once per summit (its name and altitude) and remembered in the
+ 
+ HTML is read by labelled elements (`REQUIRED_SELECTORS`), never by position.
+ The report text, the route notes and the photos are never read.
++
++The route of a report: the listing gives its name under the summit ("Normalroute
++ab PP bei Vordere Fildrich"); the route has an id (`/routen/<id>-<slug>`) only on
++the page of a report, which is read once per summit. So a route is keyed by its
++names (`name:<summit>|<altitude>|<route>`, folded), and gets the link of its page
++when the page read for its summit is about the same route.
+ """
+ 
+ import datetime
++import hashlib
+ import logging
+ import re
+ from collections import Counter
+ from typing import ClassVar
+ 
+-from c2corg_api.partners import htmlparse, normalise
++from c2corg_api.partners import htmlparse, normalise, places
+ from c2corg_api.partners.adapter import ParseError
+ from c2corg_api.partners.lookups import LookupRequests
+ from c2corg_api.partners.model import (
+@@ -51,6 +58,8 @@ _TOUR_DATE = re.compile(r'Datum Tour:\s*(\d{1,2})\.(\d{1,2})\.(\d{4})')
+ _DATE = re.compile(r'^(\d{1,2})\.(\d{1,2})\.(\d{4})$')
+ _AUTHOR = re.compile(r'^Autor:\s*')
+ MAX_ALTITUDE = 9000
++ROUTE_LINK = '.page-title h2 a[href^="/routen/"]'
++_ROUTE_PATH = re.compile(r'^/routen/(\d+)-')
+ 
+ 
+ def _slug(text):
+@@ -106,23 +115,59 @@ def summit_key(summit, altitude):
+     return f'summit:{_slug(summit)}_{altitude or "x"}'[:128]
+ 
+ 
++def route_key(summit, altitude, route_name):
++    """Return the external id of a route: 'name:chemispitz|1814|von der talstation'.
++
++    Folded names (`places.full_key`); a key longer than the column ends with a
++    hash of the whole key.
++    """
++    key = (
++        f'name:{places.full_key(summit)}|{altitude or ""}|{places.full_key(route_name)}'
++    )
++    if len(key) > normalise.ROUTE_ID_MAX_LENGTH:
++        digest = hashlib.sha1(key.encode(), usedforsecurity=False).hexdigest()[:12]
++        key = f'{key[: normalise.ROUTE_ID_MAX_LENGTH - 13]}~{digest}'
++    return key
++
++
++def _page_route(soup):
++    """Return `{'url', 'name'}` of the route a report page is about, or None.
++
++    The heading links to the route page; its text is '<summit> (<alt>m):
++    <route name>'.
++    """
++    link = soup.select_one(ROUTE_LINK)
++    href = str(link.get('href', '')) if link is not None else ''
++    if not _ROUTE_PATH.match(href):
++        return None
++    text = normalise.clean_text(htmlparse.text_of(link), 300)
++    name = text.split(':', 1)[1].strip() if ':' in text else ''
++    return {'url': f'{SITE_URL}{href}', 'name': name or None}
++
++
+ def parse_detail(markup):
+-    """Return `{'lat', 'lon'}` of the map of a report page, or None.
++    """Return `{'lat', 'lon', 'route'}` of a report page (its map), or None.
+ 
+     None when the page has no map element at all (a layout change or an error
+     page); the coordinates are None when the map has none or they are not valid.
++    `route` is the route of the report (`_page_route`), when the page links it.
+     """
+-    element = htmlparse.parse(markup).select_one('#map-container-inner')
++    soup = htmlparse.parse(markup)
++    element = soup.select_one('#map-container-inner')
+     if element is None:
+         return None
++    place = {'lat': None, 'lon': None}
++    route = _page_route(soup)
++    if route is not None:
++        place['route'] = route
+     try:
+         lat = float(element.get('data-lat', ''))
+         lon = float(element.get('data-lon', ''))
+     except ValueError:
+-        return {'lat': None, 'lon': None}
+-    if not normalise.valid_lonlat(lon, lat):
+-        return {'lat': None, 'lon': None}
+-    return {'lat': lat, 'lon': lon}
++        return place
++    if normalise.valid_lonlat(lon, lat):
++        place.update(lat=lat, lon=lon)
++    return place
+ 
+ 
+ class GipfelbuchAdapter:
+@@ -139,11 +184,12 @@ class GipfelbuchAdapter:
+         'uebersicht': [
+             f'{ARTICLE} .main-icon i[data-tooltip]',
+             f'{ARTICLE} .main-title .main',
++            f'{ARTICLE} .main-title .main + div',
+             f'{ARTICLE} .regions div',
+             f'{ARTICLE} .information .date',
+             f'{ARTICLE} .autor-infos span',
+         ],
+-        'detail': ['#map-container-inner'],
++        'detail': ['#map-container-inner', ROUTE_LINK],
+     }
+     # the author (its text and tooltip): "user1", "user2"... in a recording
+     PSEUDONYMISE_SELECTORS: ClassVar[dict[str, list[str]]] = {
+@@ -251,10 +297,45 @@ class _Run:
+             'country': country,
+         }
+         place = self._summit(summit, altitude, url)
+-        if place and normalise.valid_lonlat(place.get('lon'), place.get('lat')):
++        located = place and normalise.valid_lonlat(place.get('lon'), place.get('lat'))
++        if located:
+             values.update(lon=place['lon'], lat=place['lat'], geom_quality='summit')
++        route = self._route(article, values, place)
++        if route is not None:
++            values['routes'] = (route,)
+         return HarvestedOuting(**values)
+ 
++    @staticmethod
++    def _route(article, values, place):
++        """Return the route named under the summit in the listing, or None.
++
++        The link of the route page is known when the page read for the summit
++        (cached, maybe of another report) is about a route of the same name.
++        """
++        cell = article.select_one('.main-title .main + div')
++        name = normalise.clean_text(htmlparse.text_of(cell), 300) if cell else ''
++        summit = values['summit_name']
++        if not name or not summit:
++            return None
++        place = place or {}
++        page = place.get('route')
++        url = None
++        if isinstance(page, dict) and places.full_key(
++            page.get('name')
++        ) == places.full_key(name):
++            url = page.get('url')
++        altitude = values['elevation_max']
++        return normalise.route(
++            route_key(summit, altitude, name),
++            f'{summit}: {name}',
++            url=url,
++            summit_name=summit,
++            elevation_max=altitude,
++            lon=place.get('lon'),
++            lat=place.get('lat'),
++            geom_quality='summit',
++        )
++
+     @staticmethod
+     def _activity_code(article):
+         """Return the label of the activity icon ('Skitour' -> 'skitour')."""
+diff --git a/c2corg_api/partners/sources/gulliver.py b/c2corg_api/partners/sources/gulliver.py
+index 056cc902..fdec9b4e 100644
+--- a/c2corg_api/partners/sources/gulliver.py
++++ b/c2corg_api/partners/sources/gulliver.py
+@@ -184,6 +184,25 @@ def title_from_slug(permalink):
+     return text[:1].upper() + text[1:]
+ 
+ 
++def route_url(permalink):
++    """Return the page of the route of a report link, None if it is not one.
++
++    A report is a WordPress comment of its route (`comment_post_ID`), its link
++    the route page plus `/<yyyy>/<mm>/<dd>/<id>/`:
++    '.../itinerari/cima-bianca/2026/11/26/350636/' -> '.../itinerari/cima-bianca/'.
++    """
++    if not isinstance(permalink, str):
++        return None
++    parts = urlsplit(permalink)
++    match = _REPORT_LINK.search(parts.path)
++    if not match or f'{parts.scheme}://{parts.netloc}' != SITE:
++        return None
++    path = parts.path[: match.start()]
++    if not path.startswith('/itinerari/') or path.rstrip('/') == '/itinerari':
++        return None
++    return f'{SITE}{path.rstrip("/")}/'
++
++
+ def gpx_url(tracks):
+     """Return the URL of the first GPX track of a report, if it is a sound one.
+ 
+@@ -608,6 +627,17 @@ class _Run:
+         lat, lng = route.get('lat'), route.get('lng')
+         if normalise.valid_lonlat(lng, lat):
+             values.update(lon=lng, lat=lat, geom_quality='start')
++        partner_route = normalise.route(
++            _int(report['route_id']),
++            values['title'] if values['title'] != report['id'] else None,
++            url=route_url(permalink),
++            elevation_max=route.get('alt_top'),
++            lon=lng,
++            lat=lat,
++            geom_quality='start',
++        )
++        if partner_route is not None:
++            values['routes'] = (partner_route,)
+         if 'skitouring' in activities:
+             steep = self._ski_grade(route, values) or steep
+         values['steep'] = steep
+diff --git a/c2corg_api/partners/sources/skitour.py b/c2corg_api/partners/sources/skitour.py
+index 6c9c1cd0..102fae8e 100644
+--- a/c2corg_api/partners/sources/skitour.py
++++ b/c2corg_api/partners/sources/skitour.py
+@@ -10,7 +10,9 @@ the altitudes and the coordinates. `date` is an epoch at 00:00 Paris time,
+ `{id, sommet, altitude, lat, lng}`, `depart` the start point
+ `{id, depart, altitude_dep, lat, lng}`, `orientation` one of N, NE... or `T`
+ (all) or empty, `dif_ski` a c2c ski rating ("2.1") or empty. `skiabilite`
+-(1 to 5) is a skier level, not a route rating: not read.
++(1 to 5) is a skier level, not a route rating: not read. `topos` is the list
++(or null) of the topos (routes of the topo-guide, CC BY-SA) the outing is linked
++to, `{id, nom}`: they give the outing its routes (`HarvestedOuting.routes`).
+ """
+ 
+ import logging
+@@ -32,6 +34,7 @@ log = logging.getLogger(__name__)
+ 
+ API_URL = 'https://skitour.fr/api/sorties'
+ OUTING_URL = 'https://skitour.fr/sorties/{}'
++TOPO_URL = 'https://skitour.fr/topos/{}'
+ TIMEZONE = 'Europe/Paris'
+ 
+ # massif name -> country, for the massifs wholly in one country. The massifs that
+@@ -95,6 +98,8 @@ class SkitourAdapter:
+             '[].orientation',
+             '[].denivele',
+             '[].dif_ski',
++            '[].topos[].id',
++            '[].topos[].nom',
+         ]
+     }
+ 
+@@ -225,6 +230,7 @@ class SkitourAdapter:
+             lon=lon,
+             lat=lat,
+             geom_quality=quality,
++            routes=_routes(item.get('topos')),
+         )
+ 
+     @staticmethod
+@@ -269,6 +275,32 @@ def _summit_name(summits) -> str | None:
+     return best[1] if best else None
+ 
+ 
++def _routes(topos):
++    """Return the routes of the topos of an outing, in their order, once each.
++
++    The name of a topo is '<summit>, <way>' ('Pic du Lac Blanc, Par le tunnel'):
++    its head is the summit. The position of the topo is not in the listing (it
++    is in `/api/topo/<id>`, not read).
++    """
++    routes = {}
++    for topo in topos if isinstance(topos, list) else ():
++        if not isinstance(topo, dict):
++            continue
++        topo_id = normalise.to_int(topo.get('id'))
++        title = normalise.clean_text(topo.get('nom'), 300)
++        if topo_id is None or topo_id <= 0 or topo_id in routes:
++            continue
++        route = normalise.route(
++            topo_id,
++            title,
++            url=TOPO_URL.format(topo_id),
++            summit_name=title.split(',')[0] if ',' in title else None,
++        )
++        if route is not None:
++            routes[topo_id] = route
++    return tuple(routes.values())
++
++
+ def _last_id(cursor) -> int | None:
+     value = cursor.get('last_id') if cursor else None
+     return normalise.to_int(value)
+diff --git a/c2corg_api/tests/contract/snapshots/partner_outings_listing.json b/c2corg_api/tests/contract/snapshots/partner_outings_listing.json
+index ad9e55a6..382cef70 100644
+--- a/c2corg_api/tests/contract/snapshots/partner_outings_listing.json
++++ b/c2corg_api/tests/contract/snapshots/partner_outings_listing.json
+@@ -60,6 +60,12 @@
+             "\"str\""
+           ]
+         },
++        "routes": [
++          {
++            "title": "str",
++            "url": "str"
++          }
++        ],
+         "snow": {
+           "any_of": [
+             "\"null\"",
+diff --git a/c2corg_api/tests/contract/snapshots/partner_outings_listing_filtered.json b/c2corg_api/tests/contract/snapshots/partner_outings_listing_filtered.json
+index 6000b326..51a49158 100644
+--- a/c2corg_api/tests/contract/snapshots/partner_outings_listing_filtered.json
++++ b/c2corg_api/tests/contract/snapshots/partner_outings_listing_filtered.json
+@@ -43,6 +43,12 @@
+           "system": "str"
+         },
+         "region": "str",
++        "routes": [
++          {
++            "title": "str",
++            "url": "str"
++          }
++        ],
+         "snow": {
+           "top_cm": "int"
+         },
+diff --git a/c2corg_api/tests/contract/test_partner_outings.py b/c2corg_api/tests/contract/test_partner_outings.py
+index f9292cc1..2496f2ce 100644
+--- a/c2corg_api/tests/contract/test_partner_outings.py
++++ b/c2corg_api/tests/contract/test_partner_outings.py
+@@ -9,6 +9,8 @@ from c2corg_api.models.document import DocumentGeometry, DocumentLocale
+ from c2corg_api.models.outing import Outing, OutingLocale
+ from c2corg_api.models.partner_outing import (
+     PartnerOuting,
++    PartnerOutingRoute,
++    PartnerRoute,
+     PartnerSource,
+     PartnerTrack,
+ )
+@@ -86,6 +88,22 @@ def rows(session, user_ids, monkeypatch):
+         )
+     )
+     session.flush()
++    route = PartnerRoute(
++        source='skitour',
++        external_id='4213',
++        title="Pic de l'Etendard, Combe NE",
++        url='https://skitour.fr/topos/4213',
++    )
++    session.add(route)
++    session.flush()
++    session.add(
++        PartnerOutingRoute(
++            outing_id=session.query(PartnerOuting.id)
++            .filter_by(source='skitour', external_id='123456')
++            .scalar(),
++            route_id=route.id,
++        )
++    )
+     session.add(
+         PartnerTrack(
+             source='skitour',
+diff --git a/c2corg_api/tests/jobs/test_partner_routes.py b/c2corg_api/tests/jobs/test_partner_routes.py
+new file mode 100644
+index 00000000..dc379062
+--- /dev/null
++++ b/c2corg_api/tests/jobs/test_partner_routes.py
+@@ -0,0 +1,273 @@
++"""The routes of the partner outings: `partner_routes` and the links of the outings."""
++
++import datetime
++
++import pytest
++from sqlalchemy import delete, func, select
++from sqlalchemy.orm import Session
++
++from c2corg_api.jobs import harvest_partner_outings as job
++from c2corg_api.jobs.partner_routes import upsert_routes
++from c2corg_api.models.partner_outing import (
++    PartnerOuting,
++    PartnerOutingRoute,
++    PartnerRoute,
++)
++from c2corg_api.partners import normalise
++from c2corg_api.partners.model import FetchResult, HarvestedRoute
++from c2corg_api.tests.jobs.test_harvest_partner_outings import (
++    NOW,
++    SETTINGS,
++    make_adapter,
++    only,
++    outing,
++    run,
++    source_row,
++)
++
++
++@pytest.fixture
++def db(db_connection):
++    """A session whose commits and rollbacks stay in the test's transaction."""
++    with Session(db_connection, join_transaction_mode='create_savepoint') as session:
++        yield session
++
++
++def route(external_id='r1', title='Summit, North face', **kwargs):
++    return HarvestedRoute(external_id=external_id, title=title, **kwargs)
++
++
++def store(db, outings, now=NOW):
++    job.upsert_outings(db, outings, now)
++    count = upsert_routes(db, outings, now)
++    db.flush()
++    return count
++
++
++def routes_of(db, source='fake'):
++    db.expire_all()
++    return {
++        r.external_id: r
++        for r in db.scalars(select(PartnerRoute).where(PartnerRoute.source == source))
++    }
++
++
++def links(db, source='fake'):
++    """Return {outing external id: [route external ids, by position]}."""
++    rows = db.execute(
++        select(PartnerOuting.external_id, PartnerRoute.external_id)
++        .join(PartnerOutingRoute, PartnerOutingRoute.outing_id == PartnerOuting.id)
++        .join(PartnerRoute, PartnerRoute.id == PartnerOutingRoute.route_id)
++        .where(PartnerOuting.source == source)
++        .order_by(PartnerOuting.external_id, PartnerOutingRoute.position)
++    )
++    result = {}
++    for outing_id, route_id in rows:
++        result.setdefault(outing_id, []).append(route_id)
++    return result
++
++
++def test_outings_of_one_route_share_it(db):
++    count = store(
++        db,
++        [
++            outing('1', routes=(route(url='https://fake.example/r/1'),)),
++            outing('2', routes=(route(),)),
++            outing('3'),  # no route
++        ],
++    )
++    assert count == 1
++    routes = routes_of(db)
++    assert list(routes) == ['r1']
++    assert routes['r1'].title == 'Summit, North face'
++    assert routes['r1'].url == 'https://fake.example/r/1'  # from the first one
++    assert links(db) == {'1': ['r1'], '2': ['r1']}
++
++
++def test_several_routes_keep_their_order(db):
++    store(db, [outing('1', routes=(route('b'), route('a'), route('b')))])
++    assert links(db) == {'1': ['b', 'a']}
++
++
++def test_route_columns(db):
++    store(
++        db,
++        [
++            outing(
++                '1',
++                routes=(
++                    route(
++                        url='https://fake.example/r/1',
++                        summit_name='Summit',
++                        elevation_max=3001,
++                        lon=6.5,
++                        lat=45.5,
++                        geom_quality='summit',
++                    ),
++                ),
++            )
++        ],
++    )
++    row = routes_of(db)['r1']
++    assert (row.summit_name, row.elevation_max, row.geom_quality) == (
++        'Summit',
++        3001,
++        'summit',
++    )
++    lon, lat = db.execute(
++        select(
++            func.ST_X(func.ST_Transform(PartnerRoute.geom, 4326)),
++            func.ST_Y(func.ST_Transform(PartnerRoute.geom, 4326)),
++        ).where(PartnerRoute.id == row.id)
++    ).one()
++    assert (round(lon, 6), round(lat, 6)) == (6.5, 45.5)
++    assert row.first_seen_at is not None and row.fetched_at == NOW
++
++
++def test_reupsert_updates_and_keeps_what_the_new_sighting_lacks(db):
++    store(
++        db,
++        [
++            outing(
++                '1',
++                routes=(
++                    route(
++                        url='https://fake.example/r/1',
++                        summit_name='Summit',
++                        lon=6.5,
++                        lat=45.5,
++                        geom_quality='start',
++                    ),
++                ),
++            )
++        ],
++    )
++    first = routes_of(db)['r1']
++    first_id, first_seen = first.id, first.first_seen_at
++    later = NOW + datetime.timedelta(hours=1)
++    store(db, [outing('2', routes=(route(title='Renamed'),))], now=later)
++    row = routes_of(db)['r1']
++    assert (row.id, row.first_seen_at) == (first_id, first_seen)
++    assert row.title == 'Renamed'
++    assert row.url == 'https://fake.example/r/1'
++    assert row.summit_name == 'Summit'
++    assert row.geom is not None and row.geom_quality == 'start'
++    assert row.fetched_at == later
++    assert links(db) == {'1': ['r1'], '2': ['r1']}
++
++
++def test_the_links_of_an_outing_follow_its_routes(db):
++    store(db, [outing('1', routes=(route('a'), route('b')))])
++    # the outing names another route: its links are replaced
++    store(db, [outing('1', routes=(route('c'),))])
++    assert links(db) == {'1': ['c']}
++    # it names none this run (its detail page was not read): the links stay
++    store(db, [outing('1')])
++    assert links(db) == {'1': ['c']}
++    # the routes are kept, linked or not
++    assert set(routes_of(db)) == {'a', 'b', 'c'}
++
++
++def test_same_route_id_in_two_sources(db):
++    store(
++        db,
++        [
++            outing('1', source='one', routes=(route(title='One'),)),
++            outing('1', source='two', routes=(route(title='Two'),)),
++        ],
++    )
++    assert routes_of(db, 'one')['r1'].title == 'One'
++    assert routes_of(db, 'two')['r1'].title == 'Two'
++    assert links(db, 'one') == {'1': ['r1']} == links(db, 'two')
++
++
++def test_batches(db, monkeypatch):
++    monkeypatch.setattr('c2corg_api.jobs.partner_routes.BATCH_SIZE', 2)
++    outings = [
++        outing(str(i), routes=(route(f'r{i % 3}'), route(f'x{i}'))) for i in range(5)
++    ]
++    assert store(db, outings) == 3 + 5
++    assert len(links(db)) == 5
++
++
++def test_deleting_an_outing_deletes_its_links_not_the_route(db):
++    store(db, [outing('1', routes=(route(),)), outing('2', routes=(route(),))])
++    db.execute(delete(PartnerOuting).where(PartnerOuting.external_id == '1'))
++    assert links(db) == {'2': ['r1']}
++    assert list(routes_of(db)) == ['r1']
++
++
++def test_nothing_to_store(db):
++    assert upsert_routes(db, [outing('1')], NOW) == 0
++    assert upsert_routes(db, [], NOW) == 0
++
++
++def test_the_run_stores_the_routes(db):
++    def fetch(ctx):
++        return FetchResult(
++            outings=[
++                outing('1', routes=(route(),)),
++                outing('2', routes=(route(), route('r2'))),
++            ]
++        )
++
++    run(db, make_adapter(fetch=fetch))
++    assert source_row(db).status == 'ok'
++    assert links(db) == {'1': ['r1'], '2': ['r1', 'r2']}
++
++
++def test_normalise_route():
++    assert normalise.route(' 12 ', '<b>Pic</b>  Nord', url='') == HarvestedRoute(
++        external_id='12', title='Pic Nord'
++    )
++    assert normalise.route(None, 'Pic') is None
++    assert normalise.route('12', ' ') is None
++    assert normalise.route('x' * 129, 'Pic') is None
++    odd = normalise.route('1', 'Pic', elevation_max='9500', lon=0, lat=0)
++    assert (odd.elevation_max, odd.lon, odd.geom_quality) == (None, None, 'none')
++    ok = normalise.route(
++        '1', 'Pic', elevation_max='2500', lon=6.5, lat=45.5, geom_quality='start'
++    )
++    assert (ok.elevation_max, ok.lon, ok.lat, ok.geom_quality) == (
++        2500,
++        6.5,
++        45.5,
++        'start',
++    )
++
++
++def test_fixture_mode_with_the_real_adapters_stores_their_routes(db, db_connection):
++    settings = {
++        **SETTINGS,
++        **only('skitour', 'gulliver', 'bivouak', 'gipfelbuch'),
++        'partners.transport': 'fixtures',
++    }
++    job.harvest_partner_outings(settings, now=NOW)
++    counts = {}
++    for name in ('skitour', 'gulliver', 'bivouak', 'gipfelbuch'):
++        linked = links(db, name)
++        outings = db.scalar(
++            select(func.count())
++            .select_from(PartnerOuting)
++            .where(PartnerOuting.source == name)
++        )
++        counts[name] = (outings, len(linked), len(routes_of(db, name)))
++    # skitour: 21 of the 30 outings link a topo, 22 topos (one outing links
++    # three, one two; two topos are shared)
++    assert counts['skitour'] == (30, 21, 22)
++    gulliver_outings, gulliver_linked, gulliver_routes = counts['gulliver']
++    # every gulliver report has its route, some routes have several reports
++    assert gulliver_linked == gulliver_outings
++    assert gulliver_routes < gulliver_outings
++    # bivouak: the outings whose detail page names a topo
++    assert counts['bivouak'][1] > 0
++    assert counts['bivouak'][2] == counts['bivouak'][1]
++    gipfelbuch_outings, gipfelbuch_linked, gipfelbuch_routes = counts['gipfelbuch']
++    assert gipfelbuch_linked == gipfelbuch_outings
++    assert 0 < gipfelbuch_routes <= gipfelbuch_outings
++    assert links(db, 'skitour')['188886'] == ['198', '812', '9136']
++    topo = routes_of(db, 'skitour')['215']
++    assert (topo.title, topo.url) == (
++        'Croix de Chamrousse, par les pistes',
++        'https://skitour.fr/topos/215',
++    )
+diff --git a/c2corg_api/tests/partners/fixtures/bivouak/manifest.json b/c2corg_api/tests/partners/fixtures/bivouak/manifest.json
+index 0d6b7e3b..bad3b3fc 100644
+--- a/c2corg_api/tests/partners/fixtures/bivouak/manifest.json
++++ b/c2corg_api/tests/partners/fixtures/bivouak/manifest.json
+@@ -2,6 +2,7 @@
+   "source": "bivouak",
+   "recorded_at": "2026-11-25",
+   "synthetic": false,
++  "note": "2026-11-28: the detail pages re-trimmed from the live pages with the topo breadcrumb selector (`.bk-crumbs a[href*=\"/topo-\"]`); identical to a new recording of them.",
+   "entries": [
+     {
+       "url": "https://www.bivouak.net/rss/outings/outings.rss",
+diff --git a/c2corg_api/tests/partners/fixtures/bivouak/shape.json b/c2corg_api/tests/partners/fixtures/bivouak/shape.json
+index ceab0ac5..c710975b 100644
+--- a/c2corg_api/tests/partners/fixtures/bivouak/shape.json
++++ b/c2corg_api/tests/partners/fixtures/bivouak/shape.json
+@@ -39,40 +39,48 @@
+   "item > guid": "str"
+  },
+  "sortie_29958.html": {
++  ".bk-crumbs a[href*=\"/topo-\"]": "str",
+   ".bk-crumbs a[href*=\"massif-\"]": "str",
+   ".bk-crumbs a[href*=\"sommet-\"]": "str"
+  },
+  "sortie_29975_privatisation_station_pour_sunset.html": {},
+  "sortie_30061_belle_descente.html": {
++  ".bk-crumbs a[href*=\"/topo-\"]": "str",
+   ".bk-crumbs a[href*=\"massif-\"]": "str",
+   ".bk-crumbs a[href*=\"sommet-\"]": "str",
+   ".bk-viewer[data-lat][data-lng]": "str"
+  },
+  "sortie_30876_col_espone_vtt.html": {
++  ".bk-crumbs a[href*=\"/topo-\"]": "str",
+   ".bk-crumbs a[href*=\"massif-\"]": "str",
+   ".bk-crumbs a[href*=\"sommet-\"]": "str",
+   ".bk-viewer[data-lat][data-lng]": "str"
+  },
+  "sortie_30883.html": {
++  ".bk-crumbs a[href*=\"/topo-\"]": "str",
+   ".bk-crumbs a[href*=\"massif-\"]": "str",
+   ".bk-crumbs a[href*=\"sommet-\"]": "str"
+  },
+  "sortie_30885_tour_angle_est.html": {
++  ".bk-crumbs a[href*=\"/topo-\"]": "str",
+   ".bk-crumbs a[href*=\"massif-\"]": "str",
+   ".bk-crumbs a[href*=\"sommet-\"]": "str",
+   ".bk-viewer[data-lat][data-lng]": "str"
+  },
+  "sortie_30886.html": {},
+  "sortie_30887.html": {
++  ".bk-crumbs a[href*=\"/topo-\"]": "str",
+   ".bk-crumbs a[href*=\"massif-\"]": "str",
+   ".bk-crumbs a[href*=\"sommet-\"]": "str",
+   ".bk-viewer[data-lat][data-lng]": "str"
+  },
+  "sortie_30888.html": {
++  ".bk-crumbs a[href*=\"/topo-\"]": "str",
+   ".bk-crumbs a[href*=\"massif-\"]": "str",
+   ".bk-crumbs a[href*=\"sommet-\"]": "str"
+  },
+  "sortie_30889_rocher_walkyrie.html": {
++  ".bk-crumbs a[href*=\"/topo-\"]": "str",
+   ".bk-crumbs a[href*=\"massif-\"]": "str",
+   ".bk-crumbs a[href*=\"sommet-\"]": "str",
+   ".bk-viewer[data-lat][data-lng]": "str"
+diff --git a/c2corg_api/tests/partners/fixtures/bivouak/sortie_29958.html b/c2corg_api/tests/partners/fixtures/bivouak/sortie_29958.html
+index f6337c62..39e85249 100644
+--- a/c2corg_api/tests/partners/fixtures/bivouak/sortie_29958.html
++++ b/c2corg_api/tests/partners/fixtures/bivouak/sortie_29958.html
+@@ -17,6 +17,11 @@
+          Croix de Chamrousse
+         </a>
+        </li>
++       <li>
++        <a href="../topos/topo-281-croix-chamrousse-depuis-recoin-roche-beranger-sport-1.html">
++         Depuis Le Recoin ou Roche Béranger.
++        </a>
++       </li>
+       </ol>
+      </header>
+     </div>
+diff --git a/c2corg_api/tests/partners/fixtures/bivouak/sortie_30061_belle_descente.html b/c2corg_api/tests/partners/fixtures/bivouak/sortie_30061_belle_descente.html
+index febf3d97..c3a52d79 100644
+--- a/c2corg_api/tests/partners/fixtures/bivouak/sortie_30061_belle_descente.html
++++ b/c2corg_api/tests/partners/fixtures/bivouak/sortie_30061_belle_descente.html
+@@ -17,6 +17,11 @@
+          Vallée Blanche
+         </a>
+        </li>
++       <li>
++        <a href="../topos/topo-73-vallee-blanche-depuis-aiguille-midi-sport-1.html">
++         Depuis l'Aiguille du Midi.
++        </a>
++       </li>
+       </ol>
+      </header>
+      <div class="bk-layout">
+diff --git a/c2corg_api/tests/partners/fixtures/bivouak/sortie_30876_col_espone_vtt.html b/c2corg_api/tests/partners/fixtures/bivouak/sortie_30876_col_espone_vtt.html
+index 9e2dd683..80f435b7 100644
+--- a/c2corg_api/tests/partners/fixtures/bivouak/sortie_30876_col_espone_vtt.html
++++ b/c2corg_api/tests/partners/fixtures/bivouak/sortie_30876_col_espone_vtt.html
+@@ -17,6 +17,11 @@
+          Tuc de Pan
+         </a>
+        </li>
++       <li>
++        <a href="../topos/topo-6639-tuc-pan-versant-sud-depuis-argut-sport-4.html">
++         Versant sud depuis Argut
++        </a>
++       </li>
+       </ol>
+      </header>
+      <div class="bk-layout">
+diff --git a/c2corg_api/tests/partners/fixtures/bivouak/sortie_30883.html b/c2corg_api/tests/partners/fixtures/bivouak/sortie_30883.html
+index a8fe6d16..e370aad9 100644
+--- a/c2corg_api/tests/partners/fixtures/bivouak/sortie_30883.html
++++ b/c2corg_api/tests/partners/fixtures/bivouak/sortie_30883.html
+@@ -17,6 +17,11 @@
+          Le Grand Roc
+         </a>
+        </li>
++       <li>
++        <a href="../topos/topo-6757-grand-roc-depuis-raffort-via-chalet-d-orisan-sport-16.html">
++         Depuis le Raffort via le chalet  d'Orisan.
++        </a>
++       </li>
+       </ol>
+      </header>
+     </div>
+diff --git a/c2corg_api/tests/partners/fixtures/bivouak/sortie_30885_tour_angle_est.html b/c2corg_api/tests/partners/fixtures/bivouak/sortie_30885_tour_angle_est.html
+index 12ad11ec..4bd38c47 100644
+--- a/c2corg_api/tests/partners/fixtures/bivouak/sortie_30885_tour_angle_est.html
++++ b/c2corg_api/tests/partners/fixtures/bivouak/sortie_30885_tour_angle_est.html
+@@ -17,6 +17,11 @@
+          Mont Revard
+         </a>
+        </li>
++       <li>
++        <a href="../topos/topo-4653-mont-revard-par-golet-pierre-retour-par-cremaillere-sport-2.html">
++         Par le golet de la Pierre, retour par la Crémaillère
++        </a>
++       </li>
+       </ol>
+      </header>
+      <div class="bk-layout">
+diff --git a/c2corg_api/tests/partners/fixtures/bivouak/sortie_30887.html b/c2corg_api/tests/partners/fixtures/bivouak/sortie_30887.html
+index 8f05f260..d4af64f5 100644
+--- a/c2corg_api/tests/partners/fixtures/bivouak/sortie_30887.html
++++ b/c2corg_api/tests/partners/fixtures/bivouak/sortie_30887.html
+@@ -17,6 +17,11 @@
+          Le Sire
+         </a>
+        </li>
++       <li>
++        <a href="../topos/topo-5350-sire-depuis-mery-sport-18.html">
++         Depuis Méry
++        </a>
++       </li>
+       </ol>
+      </header>
+      <div class="bk-layout">
+diff --git a/c2corg_api/tests/partners/fixtures/bivouak/sortie_30888.html b/c2corg_api/tests/partners/fixtures/bivouak/sortie_30888.html
+index cf203a81..a6f661e9 100644
+--- a/c2corg_api/tests/partners/fixtures/bivouak/sortie_30888.html
++++ b/c2corg_api/tests/partners/fixtures/bivouak/sortie_30888.html
+@@ -17,6 +17,11 @@
+          Gicon
+         </a>
+        </li>
++       <li>
++        <a href="../topos/topo-6834-gicon-monotrace-gicon-sport-4.html">
++         Monotrace du Gicon
++        </a>
++       </li>
+       </ol>
+      </header>
+     </div>
+diff --git a/c2corg_api/tests/partners/fixtures/bivouak/sortie_30889_rocher_walkyrie.html b/c2corg_api/tests/partners/fixtures/bivouak/sortie_30889_rocher_walkyrie.html
+index 85b0474f..11158325 100644
+--- a/c2corg_api/tests/partners/fixtures/bivouak/sortie_30889_rocher_walkyrie.html
++++ b/c2corg_api/tests/partners/fixtures/bivouak/sortie_30889_rocher_walkyrie.html
+@@ -17,6 +17,11 @@
+          Villard Notre Dame
+         </a>
+        </li>
++       <li>
++        <a href="../topos/topo-6310-villard-notre-dame-par-gardette-sport-16.html">
++         Par la Gardette
++        </a>
++       </li>
+       </ol>
+      </header>
+      <div class="bk-layout">
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355191.html b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355191.html
+index 9fe8a3a4..db4de8b0 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355191.html
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355191.html
+@@ -5,6 +5,21 @@
+   <div id="main-container">
+    <main>
+     <div class="col_f flex">
++     <div class="col-50">
++      <section>
++       <div class="inner">
++        <div class="page-title">
++         <div>
++          <h2>
++           <a href="/routen/12330-chimmispitz1814m-von-der-talstation-des-schiliftes-ueber-die-piste-bis-zur-bergstation-dann-dem-sommerweg-ueber-den-grot-nach-alp-mathon-folgen">
++            Chemispitz (1814m): Von der Talstation des Schiliftes über die Piste bis zur Bergstation, dann dem Sommerweg über den Grot nach Alp Mathon folgen.
++           </a>
++          </h2>
++         </div>
++        </div>
++       </div>
++      </section>
++     </div>
+      <div class="col-50" id="map-inline-container">
+       <div class="minimized nowidth" id="map-container">
+        <div data-gps="" data-lat="46.9537" data-lon="9.5046" data-zoom="15" id="map-container-inner">
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355201.html b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355201.html
+index 6a9b02ff..a1b1be8f 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355201.html
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355201.html
+@@ -5,6 +5,21 @@
+   <div id="main-container">
+    <main>
+     <div class="col_f flex">
++     <div class="col-50">
++      <section>
++       <div class="inner">
++        <div class="page-title">
++         <div>
++          <h2>
++           <a href="/routen/21390-buerglen-2165m-nordflanke">
++            Bürglen (2165m): Nordflanke
++           </a>
++          </h2>
++         </div>
++        </div>
++       </div>
++      </section>
++     </div>
+      <div class="col-50" id="map-inline-container">
+       <div class="minimized nowidth" id="map-container">
+        <div data-gps="" data-lat="46.7021" data-lon="7.4347" data-zoom="15" id="map-container-inner">
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355342.html b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355342.html
+index 95d3347e..0509a74a 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355342.html
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355342.html
+@@ -5,6 +5,21 @@
+   <div id="main-container">
+    <main>
+     <div class="col_f flex">
++     <div class="col-50">
++      <section>
++       <div class="inner">
++        <div class="page-title">
++         <div>
++          <h2>
++           <a href="/routen/64383--rundtour-von-sigriswil">
++            Sigriswiler Rothorn (2051m): Rundtour von Sigriswil
++           </a>
++          </h2>
++         </div>
++        </div>
++       </div>
++      </section>
++     </div>
+      <div class="col-50" id="map-inline-container">
+       <div class="minimized nowidth" id="map-container">
+        <div data-gps="" data-lat="46.7308" data-lon="7.77056" data-zoom="15" id="map-container-inner">
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355344.html b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355344.html
+index f08359eb..c9c2ab1c 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355344.html
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355344.html
+@@ -5,6 +5,21 @@
+   <div id="main-container">
+    <main>
+     <div class="col_f flex">
++     <div class="col-50">
++      <section>
++       <div class="inner">
++        <div class="page-title">
++         <div>
++          <h2>
++           <a href="/routen/14533-firstspitz-1624m-von-illgau">
++            Firstspitz (1624m): Von Illgau
++           </a>
++          </h2>
++         </div>
++        </div>
++       </div>
++      </section>
++     </div>
+      <div class="col-50" id="map-inline-container">
+       <div class="minimized nowidth" id="map-container">
+        <div data-gps="" data-lat="46.9902" data-lon="8.76339" data-zoom="15" id="map-container-inner">
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355347.html b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355347.html
+index 878914bd..93dfb3cd 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355347.html
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355347.html
+@@ -5,6 +5,21 @@
+   <div id="main-container">
+    <main>
+     <div class="col_f flex">
++     <div class="col-50">
++      <section>
++       <div class="inner">
++        <div class="page-title">
++         <div>
++          <h2>
++           <a href="/routen/2625-stotzigen-firsten-2752m-vom-bahnhof-realp-ueber-deieren">
++            Stotzigen Firsten (2752m): Vom Bahnhof Realp über Deieren
++           </a>
++          </h2>
++         </div>
++        </div>
++       </div>
++      </section>
++     </div>
+      <div class="col-50" id="map-inline-container">
+       <div class="minimized nowidth" id="map-container">
+        <div data-gps="" data-lat="46.5845" data-lon="8.47367" data-zoom="15" id="map-container-inner">
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355353.html b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355353.html
+index f8dbd3c2..3591375a 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355353.html
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355353.html
+@@ -5,6 +5,21 @@
+   <div id="main-container">
+    <main>
+     <div class="col_f flex">
++     <div class="col-50">
++      <section>
++       <div class="inner">
++        <div class="page-title">
++         <div>
++          <h2>
++           <a href="/routen/17666-berger-calanda-2270m-berger-calanda-ab-abzweigung-zanoppis">
++            Berger Calanda (2270m): Berger Calanda ab Abzweigung Zanoppis
++           </a>
++          </h2>
++         </div>
++        </div>
++       </div>
++      </section>
++     </div>
+      <div class="col-50" id="map-inline-container">
+       <div class="minimized nowidth" id="map-container">
+        <div data-gps="" data-lat="46.9122" data-lon="9.48806" data-zoom="15" id="map-container-inner">
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355384.html b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355384.html
+index 19d83463..2ab402cb 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355384.html
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355384.html
+@@ -5,6 +5,21 @@
+   <div id="main-container">
+    <main>
+     <div class="col_f flex">
++     <div class="col-50">
++      <section>
++       <div class="inner">
++        <div class="page-title">
++         <div>
++          <h2>
++           <a href="/routen/35006--muggengrat-ab-flexenpass">
++            Muggengrat (2440m): Muggengrat ab Flexenpass
++           </a>
++          </h2>
++         </div>
++        </div>
++       </div>
++      </section>
++     </div>
+      <div class="col-50" id="map-inline-container">
+       <div class="minimized nowidth" id="map-container">
+        <div data-gps="" data-lat="47.1619" data-lon="10.1503" data-zoom="15" id="map-container-inner">
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355394.html b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355394.html
+index 0d48e530..a4ff13d0 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355394.html
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355394.html
+@@ -5,6 +5,21 @@
+   <div id="main-container">
+    <main>
+     <div class="col_f flex">
++     <div class="col-50">
++      <section>
++       <div class="inner">
++        <div class="page-title">
++         <div>
++          <h2>
++           <a href="/routen/6691-laucherenstoeckli1753m-von-illgau-der-abfahrtspiste-entlang-bis-gipfel">
++            Laucherenstöckli (1753m): Von Illgau der Abfahrtspiste entlang bis Gipfel
++           </a>
++          </h2>
++         </div>
++        </div>
++       </div>
++      </section>
++     </div>
+      <div class="col-50" id="map-inline-container">
+       <div class="minimized nowidth" id="map-container">
+        <div data-gps="" data-lat="47.0064" data-lon="8.76694" data-zoom="15" id="map-container-inner">
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355399.html b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355399.html
+index c1121488..e9e366b2 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355399.html
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355399.html
+@@ -5,6 +5,21 @@
+   <div id="main-container">
+    <main>
+     <div class="col_f flex">
++     <div class="col-50">
++      <section>
++       <div class="inner">
++        <div class="page-title">
++         <div>
++          <h2>
++           <a href="/routen/9537-fuerstein2040m-von-langis-ueber-rickhubel">
++            Fürstein (2040m): Von Langis über Rickhubel
++           </a>
++          </h2>
++         </div>
++        </div>
++       </div>
++      </section>
++     </div>
+      <div class="col-50" id="map-inline-container">
+       <div class="minimized nowidth" id="map-container">
+        <div data-gps="" data-lat="46.8958" data-lon="8.07" data-zoom="15" id="map-container-inner">
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355403.html b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355403.html
+index 8825aa7f..d4a8294d 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355403.html
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355403.html
+@@ -5,6 +5,21 @@
+   <div id="main-container">
+    <main>
+     <div class="col_f flex">
++     <div class="col-50">
++      <section>
++       <div class="inner">
++        <div class="page-title">
++         <div>
++          <h2>
++           <a href="/routen/9598-girenspitz-2369m-ab-st-antoenien-rueti">
++            Girenspitz (2369m): Ab St. Antönien Rüti
++           </a>
++          </h2>
++         </div>
++        </div>
++       </div>
++      </section>
++     </div>
+      <div class="col-50" id="map-inline-container">
+       <div class="minimized nowidth" id="map-container">
+        <div data-gps="" data-lat="46.9939" data-lon="9.82028" data-zoom="15" id="map-container-inner">
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355404.html b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355404.html
+index ffbe8310..91598f29 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355404.html
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355404.html
+@@ -5,6 +5,21 @@
+   <div id="main-container">
+    <main>
+     <div class="col_f flex">
++     <div class="col-50">
++      <section>
++       <div class="inner">
++        <div class="page-title">
++         <div>
++          <h2>
++           <a href="/routen/6645-rosswies2334m-von-berggasthaus-malbun-ueber-isisizgrat-zum-gipfel-und-ueber-isizizgrat-zurueck-zum-berghaus-malbun">
++            Rosswies (2334m): Von Berggasthaus Malbun über Isisizgrat zum Gipfel und über Isizizgrat zurück zum Berghaus Malbun
++           </a>
++          </h2>
++         </div>
++        </div>
++       </div>
++      </section>
++     </div>
+      <div class="col-50" id="map-inline-container">
+       <div class="minimized nowidth" id="map-container">
+        <div data-gps="" data-lat="47.1334" data-lon="9.38528" data-zoom="15" id="map-container-inner">
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355428.html b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355428.html
+index 6071fae2..2bf4ba1a 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355428.html
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355428.html
+@@ -5,6 +5,21 @@
+   <div id="main-container">
+    <main>
+     <div class="col_f flex">
++     <div class="col-50">
++      <section>
++       <div class="inner">
++        <div class="page-title">
++         <div>
++          <h2>
++           <a href="/routen/4634-riedbergerhorn-1787m-von-grasgehren">
++            Riedbergerhorn (1787m): von Grasgehren
++           </a>
++          </h2>
++         </div>
++        </div>
++       </div>
++      </section>
++     </div>
+      <div class="col-50" id="map-inline-container">
+       <div class="minimized nowidth" id="map-container">
+        <div data-gps="" data-lat="47.4517" data-lon="10.1592" data-zoom="15" id="map-container-inner">
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355522.html b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355522.html
+index d318c6a7..bff4b1cc 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355522.html
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355522.html
+@@ -5,6 +5,21 @@
+   <div id="main-container">
+    <main>
+     <div class="col_f flex">
++     <div class="col-50">
++      <section>
++       <div class="inner">
++        <div class="page-title">
++         <div>
++          <h2>
++           <a href="/routen/20588-pyramidenspitze-1997m-normalweg-ueber-steingrube">
++            Pyramidenspitze (1998m): Normalweg über Steingrube
++           </a>
++          </h2>
++         </div>
++        </div>
++       </div>
++      </section>
++     </div>
+      <div class="col-50" id="map-inline-container">
+       <div class="minimized nowidth" id="map-container">
+        <div data-gps="" data-lat="47.6103" data-lon="12.2767" data-zoom="15" id="map-container-inner">
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355569.html b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355569.html
+index c407d422..a0303caa 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355569.html
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355569.html
+@@ -5,6 +5,21 @@
+   <div id="main-container">
+    <main>
+     <div class="col_f flex">
++     <div class="col-50">
++      <section>
++       <div class="inner">
++        <div class="page-title">
++         <div>
++          <h2>
++           <a href="/routen/23694--von-brunni-ueber-den-nordgrat">
++            Furggelenstock (1656m): von Brunni über den Nordgrat
++           </a>
++          </h2>
++         </div>
++        </div>
++       </div>
++      </section>
++     </div>
+      <div class="col-50" id="map-inline-container">
+       <div class="minimized nowidth" id="map-container">
+        <div data-gps="" data-lat="47.0385" data-lon="8.73292" data-zoom="15" id="map-container-inner">
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355583.html b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355583.html
+index 854fca4c..95b46a17 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/2355583.html
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/2355583.html
+@@ -5,6 +5,21 @@
+   <div id="main-container">
+    <main>
+     <div class="col_f flex">
++     <div class="col-50">
++      <section>
++       <div class="inner">
++        <div class="page-title">
++         <div>
++          <h2>
++           <a href="/routen/20590-prodkamm-2006m-von-der-tannenbodenalp-ueber-chruez-und-twaerchamm">
++            Prodkamm (2006m): Von der Tannenbodenalp über Chrüz und Twärchamm
++           </a>
++          </h2>
++         </div>
++        </div>
++       </div>
++      </section>
++     </div>
+      <div class="col-50" id="map-inline-container">
+       <div class="minimized nowidth" id="map-container">
+        <div data-gps="" data-lat="47.0714" data-lon="9.26556" data-zoom="15" id="map-container-inner">
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/manifest.json b/c2corg_api/tests/partners/fixtures/gipfelbuch/manifest.json
+index 2f6a786d..b33b4384 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/manifest.json
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/manifest.json
+@@ -2,6 +2,7 @@
+   "source": "gipfelbuch",
+   "recorded_at": "2026-11-25",
+   "synthetic": false,
++  "note": "2026-11-28: the report pages re-trimmed from the live pages with the route link selector (`.page-title h2 a[href^=\"/routen/\"]`); the listing (no longer online as recorded) got the route name under each summit (`.main-title .main + div`) from the heading of the live report page.",
+   "entries": [
+     {
+       "url": "https://www.gipfelbuch.ch/verhaeltnisse/uebersicht",
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/shape.json b/c2corg_api/tests/partners/fixtures/gipfelbuch/shape.json
+index 47e4365a..a71cccb7 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/shape.json
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/shape.json
+@@ -1,54 +1,70 @@
+ {
+  "2355191.html": {
+-  "#map-container-inner": "str"
++  "#map-container-inner": "str",
++  ".page-title h2 a[href^=\"/routen/\"]": "str"
+  },
+  "2355201.html": {
+-  "#map-container-inner": "str"
++  "#map-container-inner": "str",
++  ".page-title h2 a[href^=\"/routen/\"]": "str"
+  },
+  "2355342.html": {
+-  "#map-container-inner": "str"
++  "#map-container-inner": "str",
++  ".page-title h2 a[href^=\"/routen/\"]": "str"
+  },
+  "2355344.html": {
+-  "#map-container-inner": "str"
++  "#map-container-inner": "str",
++  ".page-title h2 a[href^=\"/routen/\"]": "str"
+  },
+  "2355347.html": {
+-  "#map-container-inner": "str"
++  "#map-container-inner": "str",
++  ".page-title h2 a[href^=\"/routen/\"]": "str"
+  },
+  "2355353.html": {
+-  "#map-container-inner": "str"
++  "#map-container-inner": "str",
++  ".page-title h2 a[href^=\"/routen/\"]": "str"
+  },
+  "2355384.html": {
+-  "#map-container-inner": "str"
++  "#map-container-inner": "str",
++  ".page-title h2 a[href^=\"/routen/\"]": "str"
+  },
+  "2355394.html": {
+-  "#map-container-inner": "str"
++  "#map-container-inner": "str",
++  ".page-title h2 a[href^=\"/routen/\"]": "str"
+  },
+  "2355399.html": {
+-  "#map-container-inner": "str"
++  "#map-container-inner": "str",
++  ".page-title h2 a[href^=\"/routen/\"]": "str"
+  },
+  "2355403.html": {
+-  "#map-container-inner": "str"
++  "#map-container-inner": "str",
++  ".page-title h2 a[href^=\"/routen/\"]": "str"
+  },
+  "2355404.html": {
+-  "#map-container-inner": "str"
++  "#map-container-inner": "str",
++  ".page-title h2 a[href^=\"/routen/\"]": "str"
+  },
+  "2355428.html": {
+-  "#map-container-inner": "str"
++  "#map-container-inner": "str",
++  ".page-title h2 a[href^=\"/routen/\"]": "str"
+  },
+  "2355522.html": {
+-  "#map-container-inner": "str"
++  "#map-container-inner": "str",
++  ".page-title h2 a[href^=\"/routen/\"]": "str"
+  },
+  "2355569.html": {
+-  "#map-container-inner": "str"
++  "#map-container-inner": "str",
++  ".page-title h2 a[href^=\"/routen/\"]": "str"
+  },
+  "2355583.html": {
+-  "#map-container-inner": "str"
++  "#map-container-inner": "str",
++  ".page-title h2 a[href^=\"/routen/\"]": "str"
+  },
+  "uebersicht.html": {
+   "article.list-item[id^=\"conditions\"] .autor-infos span": "str",
+   "article.list-item[id^=\"conditions\"] .information .date": "str",
+   "article.list-item[id^=\"conditions\"] .main-icon i[data-tooltip]": "str",
+   "article.list-item[id^=\"conditions\"] .main-title .main": "str",
++  "article.list-item[id^=\"conditions\"] .main-title .main + div": "str",
+   "article.list-item[id^=\"conditions\"] .regions div": "str"
+  }
+ }
+diff --git a/c2corg_api/tests/partners/fixtures/gipfelbuch/uebersicht.html b/c2corg_api/tests/partners/fixtures/gipfelbuch/uebersicht.html
+index 3c2947e7..8923ea33 100644
+--- a/c2corg_api/tests/partners/fixtures/gipfelbuch/uebersicht.html
++++ b/c2corg_api/tests/partners/fixtures/gipfelbuch/uebersicht.html
+@@ -18,6 +18,9 @@
+            <div class="dv-tt main" data-tooltip="Prodkamm (2006m)">
+             Prodkamm (2006m)
+            </div>
++           <div class="dv-tt" data-tooltip="Von der Tannenbodenalp über Chrüz und Twärchamm">
++            Von der Tannenbodenalp über Chrüz und Twärchamm
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Glarus - St. Gallen">
+@@ -55,6 +58,9 @@
+            <div class="dv-tt main" data-tooltip="Furggelenstock (1656m)">
+             Furggelenstock (1656m)
+            </div>
++           <div class="dv-tt" data-tooltip="von Brunni über den Nordgrat">
++            von Brunni über den Nordgrat
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Zentralschweiz">
+@@ -92,6 +98,9 @@
+            <div class="dv-tt main" data-tooltip="Pyramidenspitze (1998m)">
+             Pyramidenspitze (1998m)
+            </div>
++           <div class="dv-tt" data-tooltip="Normalweg über Steingrube">
++            Normalweg über Steingrube
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="A - Tirol">
+@@ -129,6 +138,9 @@
+            <div class="dv-tt main" data-tooltip="Riedbergerhorn (1787m)">
+             Riedbergerhorn (1787m)
+            </div>
++           <div class="dv-tt" data-tooltip="von Grasgehren">
++            von Grasgehren
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="D - Allgäu">
+@@ -166,6 +178,9 @@
+            <div class="dv-tt main" data-tooltip="Rosswies (2334m)">
+             Rosswies (2334m)
+            </div>
++           <div class="dv-tt" data-tooltip="Von Berggasthaus Malbun über Isisizgrat zum Gipfel und über Isizizgrat zurück zum Berghaus Malbun">
++            Von Berggasthaus Malbun über Isisizgrat zum Gipfel und über Isizizgrat zurück zum Berghaus Malbun
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Glarus - St. Gallen">
+@@ -203,6 +218,9 @@
+            <div class="dv-tt main" data-tooltip="Girenspitz (2369m)">
+             Girenspitz (2369m)
+            </div>
++           <div class="dv-tt" data-tooltip="Ab St. Antönien Rüti">
++            Ab St. Antönien Rüti
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Graubünden">
+@@ -240,6 +258,9 @@
+            <div class="dv-tt main" data-tooltip="Fürstein (2040m)">
+             Fürstein (2040m)
+            </div>
++           <div class="dv-tt" data-tooltip="Von Langis über Rickhubel">
++            Von Langis über Rickhubel
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Zentralschweiz">
+@@ -277,6 +298,9 @@
+            <div class="dv-tt main" data-tooltip="Laucherenstöckli (1753m)">
+             Laucherenstöckli (1753m)
+            </div>
++           <div class="dv-tt" data-tooltip="Von Illgau der Abfahrtspiste entlang bis Gipfel">
++            Von Illgau der Abfahrtspiste entlang bis Gipfel
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Zentralschweiz">
+@@ -314,6 +338,9 @@
+            <div class="dv-tt main" data-tooltip="Muggengrat (2440m)">
+             Muggengrat (2440m)
+            </div>
++           <div class="dv-tt" data-tooltip="Muggengrat ab Flexenpass">
++            Muggengrat ab Flexenpass
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="A - Vorarlberg">
+@@ -351,6 +378,9 @@
+            <div class="dv-tt main" data-tooltip="Berger Calanda (2270m)">
+             Berger Calanda (2270m)
+            </div>
++           <div class="dv-tt" data-tooltip="Berger Calanda ab Abzweigung Zanoppis">
++            Berger Calanda ab Abzweigung Zanoppis
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Graubünden">
+@@ -388,6 +418,9 @@
+            <div class="dv-tt main" data-tooltip="Stotzigen Firsten (2752m)">
+             Stotzigen Firsten (2752m)
+            </div>
++           <div class="dv-tt" data-tooltip="Vom Bahnhof Realp über Deieren">
++            Vom Bahnhof Realp über Deieren
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Zentralschweiz">
+@@ -425,6 +458,9 @@
+            <div class="dv-tt main" data-tooltip="Firstspitz (1624m)">
+             Firstspitz (1624m)
+            </div>
++           <div class="dv-tt" data-tooltip="Von Illgau">
++            Von Illgau
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Zentralschweiz">
+@@ -462,6 +498,9 @@
+            <div class="dv-tt main" data-tooltip="Sigriswiler Rothorn (2051m)">
+             Sigriswiler Rothorn (2051m)
+            </div>
++           <div class="dv-tt" data-tooltip="Rundtour von Sigriswil">
++            Rundtour von Sigriswil
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Waadt/Freib./Berner Alpen">
+@@ -499,6 +538,9 @@
+            <div class="dv-tt main" data-tooltip="Bürglen (2165m)">
+             Bürglen (2165m)
+            </div>
++           <div class="dv-tt" data-tooltip="Nordflanke">
++            Nordflanke
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Waadt/Freib./Berner Alpen">
+@@ -536,6 +578,9 @@
+            <div class="dv-tt main" data-tooltip="Chimmispitz (1814m)">
+             Chimmispitz (1814m)
+            </div>
++           <div class="dv-tt" data-tooltip="Von der Talstation des Schiliftes über die Piste bis zur Bergstation, dann dem Sommerweg über den Grot nach Alp Mathon folgen.">
++            Von der Talstation des Schiliftes über die Piste bis zur Bergstation, dann dem Sommerweg über den Grot nach Alp Mathon folgen.
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Glarus - St. Gallen">
+@@ -573,6 +618,9 @@
+            <div class="dv-tt main" data-tooltip="Hochgrat (1834m)">
+             Hochgrat (1834m)
+            </div>
++           <div class="dv-tt" data-tooltip="Von der Talstation über Unterlauch- Oberlauchalp Bergstation zum Gipfel">
++            Von der Talstation über Unterlauch- Oberlauchalp Bergstation zum Gipfel
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="D - Allgäu">
+@@ -610,6 +658,9 @@
+            <div class="dv-tt main" data-tooltip="Mattjisch Horn (2460m)">
+             Mattjisch Horn (2460m)
+            </div>
++           <div class="dv-tt" data-tooltip="Vom Fideriser Heuberg (1999m)">
++            Vom Fideriser Heuberg (1999m)
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Graubünden">
+@@ -647,6 +698,9 @@
+            <div class="dv-tt main" data-tooltip="Gargellen Schafbergbahn">
+             Gargellen Schafbergbahn
+            </div>
++           <div class="dv-tt" data-tooltip="Gargellner Köpfe">
++            Gargellner Köpfe
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="A - Vorarlberg">
+@@ -684,6 +738,9 @@
+            <div class="dv-tt main" data-tooltip="Kronberg (1663m)">
+             Kronberg (1663m)
+            </div>
++           <div class="dv-tt" data-tooltip="Ab Jakobsbad">
++            Ab Jakobsbad
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Glarus - St. Gallen">
+@@ -721,6 +778,9 @@
+            <div class="dv-tt main" data-tooltip="Schindlergrat (2642m)">
+             Schindlergrat (2642m)
+            </div>
++           <div class="dv-tt" data-tooltip="Schindlergrat ab Alpe Rauz">
++            Schindlergrat ab Alpe Rauz
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="A - Vorarlberg">
+@@ -758,6 +818,9 @@
+            <div class="dv-tt main" data-tooltip="Gazzirola (2116m)">
+             Gazzirola (2116m)
+            </div>
++           <div class="dv-tt" data-tooltip="Über den SW-Rücken ab Cozzo">
++            Über den SW-Rücken ab Cozzo
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Tessin">
+@@ -795,6 +858,9 @@
+            <div class="dv-tt main" data-tooltip="Villanderer Berg (2506m)">
+             Villanderer Berg (2506m)
+            </div>
++           <div class="dv-tt" data-tooltip="Von Windlahn beim Winterstoller Hof">
++            Von Windlahn beim Winterstoller Hof
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="I - Trentino - Südtirol">
+@@ -832,6 +898,9 @@
+            <div class="dv-tt main" data-tooltip="Monte Albano (2027m)">
+             Monte Albano (2027m)
+            </div>
++           <div class="dv-tt" data-tooltip="Monte Albano">
++            Monte Albano
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Tessin">
+@@ -869,6 +938,9 @@
+            <div class="dv-tt main" data-tooltip="Gantrischseeli  (1578m)">
+             Gantrischseeli  (1578m)
+            </div>
++           <div class="dv-tt" data-tooltip="Gantrischseeli">
++            Gantrischseeli
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Waadt/Freib./Berner Alpen">
+@@ -906,6 +978,9 @@
+            <div class="dv-tt main" data-tooltip="Pilatus (2118m)">
+             Pilatus (2118m)
+            </div>
++           <div class="dv-tt" data-tooltip="Lütoldsmatt-Fräkmünt-Pilatus">
++            Lütoldsmatt-Fräkmünt-Pilatus
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Zentralschweiz">
+@@ -943,6 +1018,9 @@
+            <div class="dv-tt main" data-tooltip="Pizzo di Vogorno (2442m)">
+             Pizzo di Vogorno (2442m)
+            </div>
++           <div class="dv-tt" data-tooltip="Überschreitung Cima dell'Uomo - Pizzo Vogorno">
++            Überschreitung Cima dell'Uomo - Pizzo Vogorno
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Tessin">
+@@ -980,6 +1058,9 @@
+            <div class="dv-tt main" data-tooltip="Gustispitz (2074m)">
+             Gustispitz (2074m)
+            </div>
++           <div class="dv-tt" data-tooltip="Von der Wasserscheide über den NW-Hang (Normalroute)">
++            Von der Wasserscheide über den NW-Hang (Normalroute)
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Waadt/Freib./Berner Alpen">
+@@ -1017,6 +1098,9 @@
+            <div class="dv-tt main" data-tooltip="Col Nord de Menouve (2772m)">
+             Col Nord de Menouve (2772m)
+            </div>
++           <div class="dv-tt" data-tooltip="Südwestflanke">
++            Südwestflanke
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Walliser Alpen">
+@@ -1054,6 +1138,9 @@
+            <div class="dv-tt main" data-tooltip="Pointe de Tcholeire 2440m  (2440m)">
+             Pointe de Tcholeire 2440m  (2440m)
+            </div>
++           <div class="dv-tt" data-tooltip="Nordostflanke">
++            Nordostflanke
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="">
+@@ -1090,6 +1177,9 @@
+            <div class="dv-tt main" data-tooltip="Prodkamm (2006m)">
+             Prodkamm (2006m)
+            </div>
++           <div class="dv-tt" data-tooltip="Von der Tannenbodenalp über Chrüz und Twärchamm">
++            Von der Tannenbodenalp über Chrüz und Twärchamm
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Glarus - St. Gallen">
+@@ -1127,6 +1217,9 @@
+            <div class="dv-tt main" data-tooltip="Honiese (2454m)">
+             Honiese (2454m)
+            </div>
++           <div class="dv-tt" data-tooltip="aus dem chirel tal über die w-flanke">
++            aus dem chirel tal über die w-flanke
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Waadt/Freib./Berner Alpen">
+@@ -1164,6 +1257,9 @@
+            <div class="dv-tt main" data-tooltip="Col de la Forclette (2869m)">
+             Col de la Forclette (2869m)
+            </div>
++           <div class="dv-tt" data-tooltip="Skiroute im Skigebiet von Arolla">
++            Skiroute im Skigebiet von Arolla
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Walliser Alpen">
+@@ -1201,6 +1297,9 @@
+            <div class="dv-tt main" data-tooltip="Pizzo la Scheggia (2466m)">
+             Pizzo la Scheggia (2466m)
+            </div>
++           <div class="dv-tt" data-tooltip="Von Druogno nach Sta Maria">
++            Von Druogno nach Sta Maria
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="I - Piemonte">
+@@ -1238,6 +1337,9 @@
+            <div class="dv-tt main" data-tooltip="Ellmauer Halt (2340m)">
+             Ellmauer Halt (2340m)
+            </div>
++           <div class="dv-tt" data-tooltip="Ab Wochenbrunner Alm via Gruttenhütte auf Ellmauer Halt">
++            Ab Wochenbrunner Alm via Gruttenhütte auf Ellmauer Halt
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="A - Tirol">
+@@ -1275,6 +1377,9 @@
+            <div class="dv-tt main" data-tooltip="Morteratsch Gletscherzunge  (2156m)">
+             Morteratsch Gletscherzunge  (2156m)
+            </div>
++           <div class="dv-tt" data-tooltip="Morteratsch RhB - Chünetta - Val Morteratsch">
++            Morteratsch RhB - Chünetta - Val Morteratsch
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Graubünden">
+@@ -1312,6 +1417,9 @@
+            <div class="dv-tt main" data-tooltip="Monte Mar di Capanna (292m)">
+             Monte Mar di Capanna (292m)
+            </div>
++           <div class="dv-tt" data-tooltip="Ostgrat">
++            Ostgrat
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="I - Andere Region">
+@@ -1349,6 +1457,9 @@
+            <div class="dv-tt main" data-tooltip="Balmflue (1290m)">
+             Balmflue (1290m)
+            </div>
++           <div class="dv-tt" data-tooltip="Hornpfad aufs Balmfluechöpfli">
++            Hornpfad aufs Balmfluechöpfli
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Jura">
+@@ -1386,6 +1497,9 @@
+            <div class="dv-tt main" data-tooltip="Regenflüeli (1582m)">
+             Regenflüeli (1582m)
+            </div>
++           <div class="dv-tt" data-tooltip="Von Gantersei/Eigenthal über Ober Honegg und Gumm">
++            Von Gantersei/Eigenthal über Ober Honegg und Gumm
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Zentralschweiz">
+@@ -1423,6 +1537,9 @@
+            <div class="dv-tt main" data-tooltip="Augstenberg (2359m)">
+             Augstenberg (2359m)
+            </div>
++           <div class="dv-tt" data-tooltip="Rundtour Augstenberg">
++            Rundtour Augstenberg
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="FL - Liechtenstein">
+@@ -1460,6 +1577,9 @@
+            <div class="dv-tt main" data-tooltip="Spitzstein (1598m)">
+             Spitzstein (1598m)
+            </div>
++           <div class="dv-tt" data-tooltip="Normalweg von Sachrang über Mitterleiten">
++            Normalweg von Sachrang über Mitterleiten
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="D - Oberbayern Ost">
+@@ -1497,6 +1617,9 @@
+            <div class="dv-tt main" data-tooltip="Capanna Piansecco CAS (1988m)">
+             Capanna Piansecco CAS (1988m)
+            </div>
++           <div class="dv-tt" data-tooltip="Val Bedretto Mini Loop">
++            Val Bedretto Mini Loop
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Tessin">
+@@ -1534,6 +1657,9 @@
+            <div class="dv-tt main" data-tooltip="Naafkopf (2570m)">
+             Naafkopf (2570m)
+            </div>
++           <div class="dv-tt" data-tooltip="Malbun-Augstenberg-Pfälzer Hütte-Naafkopf-Tälihöhi-Malbun">
++            Malbun-Augstenberg-Pfälzer Hütte-Naafkopf-Tälihöhi-Malbun
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="FL - Liechtenstein">
+@@ -1571,6 +1697,9 @@
+            <div class="dv-tt main" data-tooltip="Pointe de Cray (2070m)">
+             Pointe de Cray (2070m)
+            </div>
++           <div class="dv-tt" data-tooltip="West- Nordgrat">
++            West- Nordgrat
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Waadt/Freib./Berner Alpen">
+@@ -1645,6 +1774,9 @@
+            <div class="dv-tt main" data-tooltip="Chli Aubrig (1642m)">
+             Chli Aubrig (1642m)
+            </div>
++           <div class="dv-tt" data-tooltip="ab Sattelegg">
++            ab Sattelegg
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Zentralschweiz">
+@@ -1682,6 +1814,9 @@
+            <div class="dv-tt main" data-tooltip="Vanil Carré (2195m)">
+             Vanil Carré (2195m)
+            </div>
++           <div class="dv-tt" data-tooltip="Nordostgrat">
++            Nordostgrat
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Waadt/Freib./Berner Alpen">
+@@ -1719,6 +1854,9 @@
+            <div class="dv-tt main" data-tooltip="Pra de Cray (2198m)">
+             Pra de Cray (2198m)
+            </div>
++           <div class="dv-tt" data-tooltip="Südgrat">
++            Südgrat
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Waadt/Freib./Berner Alpen">
+@@ -1756,6 +1894,9 @@
+            <div class="dv-tt main" data-tooltip="Chamben (1251m)">
+             Chamben (1251m)
+            </div>
++           <div class="dv-tt" data-tooltip="Ab Glutzenberg 710 müM Überschreitung Ost - West">
++            Ab Glutzenberg 710 müM Überschreitung Ost - West
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Jura">
+@@ -1793,6 +1934,9 @@
+            <div class="dv-tt main" data-tooltip="Hintere Goinger Halt (2192m)">
+             Hintere Goinger Halt (2192m)
+            </div>
++           <div class="dv-tt" data-tooltip="Normalweg von Süden">
++            Normalweg von Süden
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="A - Tirol">
+@@ -1830,6 +1974,9 @@
+            <div class="dv-tt main" data-tooltip="Piz Corvatsch (3451m)">
+             Piz Corvatsch (3451m)
+            </div>
++           <div class="dv-tt" data-tooltip="Über die Skipiste">
++            Über die Skipiste
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Graubünden">
+@@ -1867,6 +2014,9 @@
+            <div class="dv-tt main" data-tooltip="Firstspitz (1624m)">
+             Firstspitz (1624m)
+            </div>
++           <div class="dv-tt" data-tooltip="Muotathal-Tritt-Sulzmatt-Firstspitz-Buoflen-Illgau">
++            Muotathal-Tritt-Sulzmatt-Firstspitz-Buoflen-Illgau
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Zentralschweiz">
+@@ -1904,6 +2054,9 @@
+            <div class="dv-tt main" data-tooltip="Klettergarten Büffelfels (580m)">
+             Klettergarten Büffelfels (580m)
+            </div>
++           <div class="dv-tt" data-tooltip="Brösmeli 5c">
++            Brösmeli 5c
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Waadt/Freib./Berner Alpen">
+@@ -1941,6 +2094,9 @@
+            <div class="dv-tt main" data-tooltip="Le Dôme (3016m)">
+             Le Dôme (3016m)
+            </div>
++           <div class="dv-tt" data-tooltip="Glacier3000">
++            Glacier3000
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Waadt/Freib./Berner Alpen">
+@@ -1978,6 +2134,9 @@
+            <div class="dv-tt main" data-tooltip="Lägern Burghorn (859m)">
+             Lägern Burghorn (859m)
+            </div>
++           <div class="dv-tt" data-tooltip="Lägerngrat">
++            Lägerngrat
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Jura">
+@@ -2015,6 +2174,9 @@
+            <div class="dv-tt main" data-tooltip="Chli Aubrig (1642m)">
+             Chli Aubrig (1642m)
+            </div>
++           <div class="dv-tt" data-tooltip="ab Sattelegg">
++            ab Sattelegg
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Zentralschweiz">
+@@ -2052,6 +2214,9 @@
+            <div class="dv-tt main" data-tooltip="Lütispitz (1987m)">
+             Lütispitz (1987m)
+            </div>
++           <div class="dv-tt" data-tooltip="von Alt St. Johann">
++            von Alt St. Johann
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Glarus - St. Gallen">
+@@ -2089,6 +2254,9 @@
+            <div class="dv-tt main" data-tooltip="Gamsfreiheit (2211m)">
+             Gamsfreiheit (2211m)
+            </div>
++           <div class="dv-tt" data-tooltip="Bludenz – Laz – Schönblick – Valkatin – Sandgrube – Tiefenseesattel – Elsalpe – Gamsfreiheit - retour">
++            Bludenz – Laz – Schönblick – Valkatin – Sandgrube – Tiefenseesattel – Elsalpe – Gamsfreiheit - retour
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="A - Vorarlberg">
+@@ -2126,6 +2294,9 @@
+            <div class="dv-tt main" data-tooltip="Piz Corvatsch (3451m)">
+             Piz Corvatsch (3451m)
+            </div>
++           <div class="dv-tt" data-tooltip="Über die Skipiste">
++            Über die Skipiste
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Graubünden">
+@@ -2163,6 +2334,9 @@
+            <div class="dv-tt main" data-tooltip="Geierwand (1140m)">
+             Geierwand (1140m)
+            </div>
++           <div class="dv-tt" data-tooltip='S-Wand "Nebraska"'>
++            S-Wand "Nebraska"
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="A - Tirol">
+@@ -2200,6 +2374,9 @@
+            <div class="dv-tt main" data-tooltip="Sittlisalp-Bödmer-Seestelli (1920m)">
+             Sittlisalp-Bödmer-Seestelli (1920m)
+            </div>
++           <div class="dv-tt" data-tooltip="Wanderung im Schächental">
++            Wanderung im Schächental
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="">
+@@ -2236,6 +2413,9 @@
+            <div class="dv-tt main" data-tooltip="Gonzen (1830m)">
+             Gonzen (1830m)
+            </div>
++           <div class="dv-tt" data-tooltip="Über die Leitere - Älpli - Wang - Gonzen">
++            Über die Leitere - Älpli - Wang - Gonzen
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Glarus - St. Gallen">
+@@ -2273,6 +2453,9 @@
+            <div class="dv-tt main" data-tooltip="Pilatus (2118m)">
+             Pilatus (2118m)
+            </div>
++           <div class="dv-tt" data-tooltip="Lütoldsmatt-Widderfeld-Pilatus">
++            Lütoldsmatt-Widderfeld-Pilatus
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Zentralschweiz">
+@@ -2310,6 +2493,9 @@
+            <div class="dv-tt main" data-tooltip="Rote Flüh (2108m)">
+             Rote Flüh (2108m)
+            </div>
++           <div class="dv-tt" data-tooltip="Von Nesselwängle über das Gimpelhaus auf die Roten Flüh">
++            Von Nesselwängle über das Gimpelhaus auf die Roten Flüh
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="A - Tirol">
+@@ -2347,6 +2533,9 @@
+            <div class="dv-tt main" data-tooltip="Mont Gond Westgipfel 2583m  (2583m)">
+             Mont Gond Westgipfel 2583m  (2583m)
+            </div>
++           <div class="dv-tt" data-tooltip="Riond-Südgrat">
++            Riond-Südgrat
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="">
+@@ -2383,6 +2572,9 @@
+            <div class="dv-tt main" data-tooltip="Brunnistock (2952m)">
+             Brunnistock (2952m)
+            </div>
++           <div class="dv-tt" data-tooltip="Normalroute von der Gitschenhörelihütte">
++            Normalroute von der Gitschenhörelihütte
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Zentralschweiz">
+@@ -2420,6 +2612,9 @@
+            <div class="dv-tt main" data-tooltip="Napf (1410m)">
+             Napf (1410m)
+            </div>
++           <div class="dv-tt" data-tooltip="Von Luthern Bad via Trachselegg">
++            Von Luthern Bad via Trachselegg
++           </div>
+           </span>
+           <span class="double column regions">
+            <div class="dv-tt" data-tooltip="CH - Zentralschweiz">
+diff --git a/c2corg_api/tests/partners/fixtures/skitour/manifest.json b/c2corg_api/tests/partners/fixtures/skitour/manifest.json
+index f6456fa5..415a858e 100644
+--- a/c2corg_api/tests/partners/fixtures/skitour/manifest.json
++++ b/c2corg_api/tests/partners/fixtures/skitour/manifest.json
+@@ -2,6 +2,7 @@
+   "source": "skitour",
+   "recorded_at": "2026-11-25",
+   "synthetic": false,
++  "note": "2026-11-28: `topos` ({id, nom}: the topos linked to each outing) added to the items of the 2026-11-25 recording, read on the public outing pages (skitour.fr/sorties/<id>, 'Topo(s) associé(s)'): the API key of the sandbox was rejected that day. Items without a topo have no `topos` key, as in the API.",
+   "entries": [
+     {
+       "url": "https://skitour.fr/api/sorties",
+diff --git a/c2corg_api/tests/partners/fixtures/skitour/shape.json b/c2corg_api/tests/partners/fixtures/skitour/shape.json
+index 7be492d8..0eb369ee 100644
+--- a/c2corg_api/tests/partners/fixtures/skitour/shape.json
++++ b/c2corg_api/tests/partners/fixtures/skitour/shape.json
+@@ -24,7 +24,13 @@
+      "sommet": "str"
+     }
+    ],
+-   "titre": "str"
++   "titre": "str",
++   "topos": [
++    {
++     "id": "str",
++     "nom": "str"
++    }
++   ]
+   }
+  ]
+ }
+diff --git a/c2corg_api/tests/partners/fixtures/skitour/sorties_c1_l200_p1.json b/c2corg_api/tests/partners/fixtures/skitour/sorties_c1_l200_p1.json
+index 35b888d5..0a6b66c7 100644
+--- a/c2corg_api/tests/partners/fixtures/skitour/sorties_c1_l200_p1.json
++++ b/c2corg_api/tests/partners/fixtures/skitour/sorties_c1_l200_p1.json
+@@ -23,7 +23,13 @@
+   "depart": {
+    "lat": "45.0955",
+    "lng": "6.06973"
+-  }
++  },
++  "topos": [
++   {
++    "id": "4213",
++    "nom": "Pic du Lac Blanc, Par le tunnel, Alpe d'Huez"
++   }
++  ]
+  },
+  {
+   "id": "188899",
+@@ -49,7 +55,13 @@
+   "depart": {
+    "lat": "45.423",
+    "lng": "6.3596"
+-  }
++  },
++  "topos": [
++   {
++    "id": "565",
++    "nom": "Roc Rouge, De St François Longchamp"
++   }
++  ]
+  },
+  {
+   "id": "188898",
+@@ -87,7 +99,13 @@
+   "depart": {
+    "lat": "44.7189",
+    "lng": "6.90379"
+-  }
++  },
++  "topos": [
++   {
++    "id": "241",
++    "nom": "Col de Longet, par le Vallon de Longet"
++   }
++  ]
+  },
+  {
+   "id": "188895",
+@@ -105,7 +123,13 @@
+   "depart": {
+    "lat": "45.2651",
+    "lng": "6.01509"
+-  }
++  },
++  "topos": [
++   {
++    "id": "3183",
++    "nom": "Dôme des Oudis, Par Pipay"
++   }
++  ]
+  },
+  {
+   "id": "188893",
+@@ -143,7 +167,17 @@
+   "depart": {
+    "lat": "45.1259",
+    "lng": "5.87897"
+-  }
++  },
++  "topos": [
++   {
++    "id": "42",
++    "nom": "Grand Van, de Chamrousse"
++   },
++   {
++    "id": "215",
++    "nom": "Croix de Chamrousse, par les pistes"
++   }
++  ]
+  },
+  {
+   "id": "188892",
+@@ -207,7 +241,13 @@
+   "depart": {
+    "lat": "45.3811",
+    "lng": "6.7352"
+-  }
++  },
++  "topos": [
++   {
++    "id": "1443",
++    "nom": "Pointe de la Réchasse, par le col de la Vanoise"
++   }
++  ]
+  },
+  {
+   "id": "188890",
+@@ -233,7 +273,13 @@
+   "depart": {
+    "lat": "45.6425",
+    "lng": "6.06398"
+-  }
++  },
++  "topos": [
++   {
++    "id": "4538",
++    "nom": "Mont Margeriaz, Golet de l'agneau"
++   }
++  ]
+  },
+  {
+   "id": "188889",
+@@ -259,7 +305,13 @@
+   "depart": {
+    "lat": "45.8835",
+    "lng": "6.42919"
+-  }
++  },
++  "topos": [
++   {
++    "id": "4755",
++    "nom": "Pointe de Merdassier, sous les remontées mécaniques"
++   }
++  ]
+  },
+  {
+   "id": "188888",
+@@ -303,7 +355,13 @@
+   "depart": {
+    "lat": "45.2651",
+    "lng": "6.01509"
+-  }
++  },
++  "topos": [
++   {
++    "id": "3183",
++    "nom": "Dôme des Oudis, Par Pipay"
++   }
++  ]
+  },
+  {
+   "id": "188886",
+@@ -329,7 +387,21 @@
+   "depart": {
+    "lat": "45.1683",
+    "lng": "6.0948"
+-  }
++  },
++  "topos": [
++   {
++    "id": "198",
++    "nom": "Côte Belle, face NW"
++   },
++   {
++    "id": "812",
++    "nom": "Col du Sabot, versant SW"
++   },
++   {
++    "id": "9136",
++    "nom": "Col du Sabot"
++   }
++  ]
+  },
+  {
+   "id": "188885",
+@@ -347,7 +419,13 @@
+   "depart": {
+    "lat": "45.1259",
+    "lng": "5.87897"
+-  }
++  },
++  "topos": [
++   {
++    "id": "215",
++    "nom": "Croix de Chamrousse, par les pistes"
++   }
++  ]
+  },
+  {
+   "id": "188884",
+@@ -373,7 +451,13 @@
+   "depart": {
+    "lat": "46.399",
+    "lng": "7.10262"
+-  }
++  },
++  "topos": [
++   {
++    "id": "100",
++    "nom": "Pic Chaussy, normale"
++   }
++  ]
+  },
+  {
+   "id": "188883",
+@@ -399,7 +483,13 @@
+   "depart": {
+    "lat": "45.9231",
+    "lng": "6.4836"
+-  }
++  },
++  "topos": [
++   {
++    "id": "133",
++    "nom": "Tête Pelouse, combe du Grand Crêt en A/R"
++   }
++  ]
+  },
+  {
+   "id": "188881",
+@@ -417,7 +507,13 @@
+   "depart": {
+    "lat": "44.603",
+    "lng": "6.5034"
+-  }
++  },
++  "topos": [
++   {
++    "id": "1215",
++    "nom": "Tête de l'Hivernet, par la combe Est"
++   }
++  ]
+  },
+  {
+   "id": "188880",
+@@ -461,7 +557,13 @@
+   "depart": {
+    "lat": "45.0955",
+    "lng": "6.06973"
+-  }
++  },
++  "topos": [
++   {
++    "id": "6425",
++    "nom": "Dôme des Petites Rousses, Via l'Alpette et les pistes"
++   }
++  ]
+  },
+  {
+   "id": "188878",
+@@ -487,7 +589,13 @@
+   "depart": {
+    "lat": "44.5317",
+    "lng": "6.70144"
+-  }
++  },
++  "topos": [
++   {
++    "id": "4046",
++    "nom": "Pointe de l'Eyssina, couloirs nord en boucle"
++   }
++  ]
+  },
+  {
+   "id": "188877",
+@@ -531,7 +639,13 @@
+   "depart": {
+    "lat": "44.5317",
+    "lng": "6.70144"
+-  }
++  },
++  "topos": [
++   {
++    "id": "709",
++    "nom": "Tête du Crachet, Par le vallon du Crachet"
++   }
++  ]
+  },
+  {
+   "id": "188874",
+@@ -557,7 +671,13 @@
+   "depart": {
+    "lat": "45.2954",
+    "lng": "6.5861"
+-  }
++  },
++  "topos": [
++   {
++    "id": "5204",
++    "nom": "Mont de Gébroulaz"
++   }
++  ]
+  },
+  {
+   "id": "188872",
+@@ -731,7 +851,13 @@
+   "depart": {
+    "lat": "45.2058",
+    "lng": "6.4194"
+-  }
++  },
++  "topos": [
++   {
++    "id": "957",
++    "nom": "Pointe d'Emy, Versant Est"
++   }
++  ]
+  },
+  {
+   "id": "188862",
+@@ -749,7 +875,13 @@
+   "depart": {
+    "lat": "45.5712",
+    "lng": "6.645"
+-  }
++  },
++  "topos": [
++   {
++    "id": "4474",
++    "nom": "Pointe du Col, Couloir NE"
++   }
++  ]
+  },
+  {
+   "id": "188861",
+@@ -767,6 +899,12 @@
+   "depart": {
+    "lat": "46.0211",
+    "lng": "6.6899"
+-  }
++  },
++  "topos": [
++   {
++    "id": "1637",
++    "nom": "Tête de Véret, Par les pistes"
++   }
++  ]
+  }
+ ]
+diff --git a/c2corg_api/tests/partners/test_bivouak.py b/c2corg_api/tests/partners/test_bivouak.py
+index 3194f24b..36672920 100644
+--- a/c2corg_api/tests/partners/test_bivouak.py
++++ b/c2corg_api/tests/partners/test_bivouak.py
+@@ -9,7 +9,7 @@ import pytest
+ from c2corg_api.partners import contract, htmlparse
+ from c2corg_api.partners.adapter import ParseError, SourceBlocked, SourceDown
+ from c2corg_api.partners.lookups import MemoryLookupCache
+-from c2corg_api.partners.model import FetchContext, HarvestedOuting
++from c2corg_api.partners.model import FetchContext, HarvestedOuting, HarvestedRoute
+ from c2corg_api.partners.sources import REGISTRY, bivouak
+ from c2corg_api.partners.sources.bivouak import BivouakAdapter
+ from c2corg_api.partners.transport import FixtureTransport, HttpResponse
+@@ -221,6 +221,19 @@ def test_located_ski_outing():
+         geom_quality='summit',
+         summit_name='Vallée Blanche',
+         country='FR',
++        # the topo of the breadcrumb, located at the summit (the map centre)
++        routes=(
++            HarvestedRoute(
++                external_id='73',
++                title="Vallée Blanche - Depuis l'Aiguille du Midi.",
++                url='https://www.bivouak.net/topos/'
++                'topo-73-vallee-blanche-depuis-aiguille-midi-sport-1.html',
++                summit_name='Vallée Blanche',
++                lon=6.896746,
++                lat=45.873075,
++                geom_quality='summit',
++            ),
++        ),
+     )
+ 
+ 
+@@ -294,7 +307,9 @@ def test_detail_without_a_map_is_not_located_but_is_cached():
+         'lng': None,
+         'summit': None,
+         'massif': None,
++        'topo': None,
+     }
++    assert untitled.routes == ()
+ 
+ 
+ def test_map_without_a_summit_is_a_route_point(tmp_path):
+@@ -876,6 +891,7 @@ def test_extract_detail():
+         'lng': 6.5,
+         'summit': 'Un Sommet',
+         'massif': 'Mont-Blanc',
++        'topo': None,
+     }
+     assert bivouak._extract_detail('<p>nothing</p>')['lat'] is None
+     assert (
+@@ -891,3 +907,54 @@ def test_extract_detail():
+         is None
+     )
+     assert bivouak._extract_detail(None)['lat'] is None
++
++
++def test_extract_detail_topo():
++    detail = bivouak._extract_detail(
++        '<ol class="bk-crumbs"><li><a href="../topos/sommet-71-x.html">Un Sommet</a>'
++        '</li><li><a href="../topos/topo-73-un-sommet-par-ici-sport-1.html">'
++        'Par ici.</a></li></ol>'
++    )
++    assert detail['topo'] == {
++        'id': '73',
++        'title': 'Par ici.',
++        'url': 'https://www.bivouak.net/topos/topo-73-un-sommet-par-ici-sport-1.html',
++    }
++    # no map: the route has no position
++    assert bivouak._route(detail) == HarvestedRoute(
++        external_id='73',
++        title='Un Sommet - Par ici.',
++        url='https://www.bivouak.net/topos/topo-73-un-sommet-par-ici-sport-1.html',
++        summit_name='Un Sommet',
++    )
++    # a link without an id, or without a text, is no topo
++    for crumb in (
++        '<a href="../topos/topo-x.html">Par ici</a>',
++        '<a href="../topos/topo-73-x.html"> </a>',
++    ):
++        html = f'<ol class="bk-crumbs"><li>{crumb}</li></ol>'
++        assert bivouak._extract_detail(html)['topo'] is None
++    # the details cached before the topos were read have no `topo`
++    assert bivouak._route({'lat': 45.5, 'lng': 6.5, 'summit': 'S'}) is None
++
++
++def test_routes_of_the_fixtures():
++    outings = by_id(run()[0])
++    routes = {i: [r.external_id for r in o.routes] for i, o in outings.items()}
++    # every detail page with a topo in its breadcrumb; the others have none
++    assert {i: r for i, r in routes.items() if r} == {
++        '29958': ['281'],
++        '30061': ['73'],
++        '30876': ['6639'],
++        '30883': ['6757'],
++        '30885': ['4653'],
++        '30887': ['5350'],
++        '30888': ['6834'],
++        '30889': ['6310'],
++    }
++    walk = outings['30885'].routes[0]
++    assert (
++        walk.title
++        == 'Mont Revard - Par le golet de la Pierre, retour par la Crémaillère'
++    )
++    assert (walk.lon, walk.lat, walk.geom_quality) == (5.9743, 45.6815, 'summit')
+diff --git a/c2corg_api/tests/partners/test_fixtures_licence.py b/c2corg_api/tests/partners/test_fixtures_licence.py
+index 68496dcf..3d2f0d62 100644
+--- a/c2corg_api/tests/partners/test_fixtures_licence.py
++++ b/c2corg_api/tests/partners/test_fixtures_licence.py
+@@ -32,8 +32,10 @@ FORBIDDEN_KEYS = {
+     'cond',
+     'participants',
+     'gpx',
+-    'topos',
+ }
++# not in it: skitour `topos`, the topos linked to an outing, of which only the id
++# and the name are read (`REQUIRED_PATHS`: topo-guide data, CC BY-SA, not the
++# texts of the topo)
+ 
+ 
+ def _keys(node):
+diff --git a/c2corg_api/tests/partners/test_gipfelbuch.py b/c2corg_api/tests/partners/test_gipfelbuch.py
+index bc1adb6c..c53caf8a 100644
+--- a/c2corg_api/tests/partners/test_gipfelbuch.py
++++ b/c2corg_api/tests/partners/test_gipfelbuch.py
+@@ -8,7 +8,7 @@ import pytest
+ from c2corg_api.partners import contract, htmlparse
+ from c2corg_api.partners.adapter import ParseError, SourceBlocked, SourceDown
+ from c2corg_api.partners.lookups import MemoryLookupCache
+-from c2corg_api.partners.model import FetchContext, HarvestedOuting
++from c2corg_api.partners.model import FetchContext, HarvestedOuting, HarvestedRoute
+ from c2corg_api.partners.sources import REGISTRY
+ from c2corg_api.partners.sources.gipfelbuch import (
+     LIST_URL,
+@@ -16,6 +16,7 @@ from c2corg_api.partners.sources.gipfelbuch import (
+     GipfelbuchAdapter,
+     parse_detail,
+     parse_region,
++    route_key,
+     split_title,
+     summit_key,
+ )
+@@ -95,14 +96,17 @@ def card(
+     regions=('CH - Wallis', 'Schweiz'),
+     date='24.11.2026',
+     author='Anna',
++    route=None,
+ ):
++    route_cell = f'<div class="dv-tt">{route}</div>' if route else ''
+     cells = ''.join(f'<div class="dv-tt">{r}</div>' for r in regions)
+     return (
+         f'<article class="item list-item y2026" id="conditions{report_id}">'
+         f'<a href="/verhaeltnisse/{report_id}-{slug}">'
+         '<div class="item_inner"><div class="listcontent">'
+         f'<span class="column main-icon"><i data-tooltip="{label}"></i></span>'
+-        f'<span class="column main-title"><div class="main">{title}</div></span>'
++        f'<span class="column main-title"><div class="main">{title}</div>'
++        f'{route_cell}</span>'
+         f'<span class="column regions">{cells}</span>'
+         '<span class="column information">'
+         f'<span class="date" data-tooltip="Datum Tour: {date}">{date}</span>'
+@@ -121,6 +125,12 @@ MAP = (
+     '<div id="map-container-inner" data-lat="46.5" data-lon="8.25" '
+     'data-zoom="15"></div>'
+ )
++# a report page with the link of its route in the heading
++ROUTE_MAP = (
++    '<div class="page-title"><div><h2>'
++    '<a href="/routen/21390-gipfel-2000m-nordflanke">Gipfel (2000m): Nordflanke</a>'
++    '</h2></div></div>' + MAP
++)
+ 
+ 
+ def test_registered_and_credited():
+@@ -158,6 +168,20 @@ def test_fixture_outings():
+         lon=10.1592,
+         lat=47.4517,
+         geom_quality='summit',
++        # the route named under the summit; its page is linked from the report
++        # page read for the summit
++        routes=(
++            HarvestedRoute(
++                external_id='name:riedbergerhorn|1787|von grasgehren',
++                title='Riedbergerhorn: von Grasgehren',
++                url='https://www.gipfelbuch.ch/routen/4634-riedbergerhorn-1787m-von-grasgehren',
++                summit_name='Riedbergerhorn',
++                elevation_max=1787,
++                lon=10.1592,
++                lat=47.4517,
++                geom_quality='summit',
++            ),
++        ),
+     )
+     hike = by_id(result)['2355522']
+     assert (hike.activities, hike.source_activity) == (('hiking',), 'wanderung')
+@@ -167,9 +191,62 @@ def test_fixture_outings():
+     assert lookups.get('summit:riedbergerhorn_1787') == {
+         'lat': 47.4517,
+         'lon': 10.1592,
++        'route': {
++            'url': 'https://www.gipfelbuch.ch/routen/4634-riedbergerhorn-1787m-von-grasgehren',
++            'name': 'von Grasgehren',
++        },
+     }
+ 
+ 
++def test_routes_of_the_fixtures():
++    result, _, _ = run(since=datetime.date(2026, 1, 1))
++    # every report of the listing names its route under the summit
++    assert all(len(o.routes) == 1 for o in result.outings)
++    routes = Counter(o.routes[0].external_id for o in result.outings)
++    assert len(routes) < len(result.outings)  # some routes have several reports
++    with_url = [o.routes[0] for o in result.outings if o.routes[0].url]
++    assert with_url
++    assert all(r.url.startswith('https://www.gipfelbuch.ch/routen/') for r in with_url)
++    # located routes are where their outing is
++    for o in result.outings:
++        assert (o.routes[0].lon, o.routes[0].lat) == (o.lon, o.lat)
++
++
++def test_route_of_a_card():
++    listing = page(card('1', route='Nordflanke'), card('2'))
++    result, _, _ = run(Canned(listing, ROUTE_MAP))
++    first, second = result.outings
++    assert first.routes == (
++        HarvestedRoute(
++            external_id='name:gipfel|2000|nordflanke',
++            title='Gipfel: Nordflanke',
++            url='https://www.gipfelbuch.ch/routen/21390-gipfel-2000m-nordflanke',
++            summit_name='Gipfel',
++            elevation_max=2000,
++            lon=8.25,
++            lat=46.5,
++            geom_quality='summit',
++        ),
++    )
++    assert second.routes == ()  # a card without a route name
++
++
++def test_route_of_another_report_gives_no_link():
++    # the summit page read (cached) is about another route of the summit
++    listing = page(card('1', route='Südgrat'))
++    result, _, _ = run(Canned(listing, ROUTE_MAP))
++    route = result.outings[0].routes[0]
++    assert (route.external_id, route.url) == ('name:gipfel|2000|sudgrat', None)
++
++
++def test_route_key():
++    assert route_key('Bürglen', 2165, 'Nordflanke') == 'name:burglen|2165|nordflanke'
++    assert route_key('Bürglen', None, 'Nord-Flanke!') == 'name:burglen||nord flanke'
++    long = route_key('Gipfel', 2000, 'x ' * 200)
++    assert len(long) == 128
++    assert long != route_key('Gipfel', 2000, 'x ' * 201)
++
++
+ def test_outings_without_a_resolved_summit_keep_the_hints():
+     result, _, _ = run()
+     unresolved = [o for o in result.outings if o.geom_quality == 'none']
+@@ -430,6 +507,18 @@ def test_summit_key():
+ 
+ def test_parse_detail():
+     assert parse_detail(MAP) == {'lat': 46.5, 'lon': 8.25}
++    assert parse_detail(ROUTE_MAP) == {
++        'lat': 46.5,
++        'lon': 8.25,
++        'route': {
++            'url': 'https://www.gipfelbuch.ch/routen/21390-gipfel-2000m-nordflanke',
++            'name': 'Nordflanke',
++        },
++    }
++    # a heading without a route link (a report about a hut, or no route page)
++    assert parse_detail(
++        '<div class="page-title"><h2><a href="/punkte/1-hut">Hut</a></h2></div>' + MAP
++    ) == {'lat': 46.5, 'lon': 8.25}
+     assert parse_detail('<p>no map</p>') is None
+     nothing = {'lat': None, 'lon': None}
+     for attrs in (
+diff --git a/c2corg_api/tests/partners/test_gulliver.py b/c2corg_api/tests/partners/test_gulliver.py
+index 6d6b98f7..39aad4b0 100644
+--- a/c2corg_api/tests/partners/test_gulliver.py
++++ b/c2corg_api/tests/partners/test_gulliver.py
+@@ -15,7 +15,7 @@ import pytest
+ 
+ from c2corg_api.partners.adapter import ParseError, SourceBlocked, SourceDown
+ from c2corg_api.partners.lookups import MemoryLookupCache
+-from c2corg_api.partners.model import FetchContext, HarvestedOuting
++from c2corg_api.partners.model import FetchContext, HarvestedOuting, HarvestedRoute
+ from c2corg_api.partners.sources import REGISTRY, gulliver
+ from c2corg_api.partners.sources.gulliver import (
+     GulliverAdapter,
+@@ -217,6 +217,18 @@ def test_skimo_outing_with_coordinates_and_grade():
+         lon=7.432798186508176,
+         lat=45.4089357705333,
+         geom_quality='start',
++        # the route of the report (`comment_post_ID`), its page and start point
++        routes=(
++            HarvestedRoute(
++                external_id='10191',
++                title='Cialma (la) o Punta Cia da Carello',
++                url='https://www.gulliver.it/itinerari/cialma-la-o-punta-cia-da-carello/',
++                elevation_max=2196,
++                lon=7.432798186508176,
++                lat=45.4089357705333,
++                geom_quality='start',
++            ),
++        ),
+     )
+ 
+ 
+@@ -555,3 +567,38 @@ def test_front_page_reports():
+     assert front_page_reports({'content': html}) == [('7', datetime.date(2026, 11, 26))]
+     with pytest.raises(ValueError):
+         front_page_reports([])
++
++
++def test_routes_of_the_fixtures():
++    outings = run()[0].outings
++    # every report names its route (`comment_post_ID`): one route each
++    assert all(len(o.routes) == 1 for o in outings)
++    routes = Counter(o.routes[0].external_id for o in outings)
++    # several reports of the recording follow the same route
++    assert len(routes) < len(outings)
++    assert routes.most_common(1)[0][1] >= 2
++    for o in outings:
++        route = o.routes[0]
++        assert route.url and o.url.startswith(route.url)
++        assert route.title == o.title
++        if o.geom_quality == 'start':
++            assert (route.lon, route.lat) == (o.lon, o.lat)
++        else:  # the route was not looked up: no position, no elevation
++            assert (route.lon, route.lat, route.geom_quality) == (None, None, 'none')
++
++
++def test_route_url():
++    assert (
++        gulliver.route_url(
++            'https://www.gulliver.it/itinerari/cima-bianca/2026/11/26/350636/'
++        )
++        == 'https://www.gulliver.it/itinerari/cima-bianca/'
++    )
++    for link in (
++        'https://www.gulliver.it/itinerari/2026/11/26/350636/',
++        'https://www.gulliver.it/itinerari/cima-bianca/',
++        'https://example.org/itinerari/cima-bianca/2026/11/26/350636/',
++        'https://www.gulliver.it/news/cima-bianca/2026/11/26/350636/',
++        None,
++    ):
++        assert gulliver.route_url(link) is None
+diff --git a/c2corg_api/tests/partners/test_skitour.py b/c2corg_api/tests/partners/test_skitour.py
+index f9b1a99a..e7ff3fca 100644
+--- a/c2corg_api/tests/partners/test_skitour.py
++++ b/c2corg_api/tests/partners/test_skitour.py
+@@ -22,8 +22,8 @@ from c2corg_api.partners.adapter import (
+     SourceDown,
+ )
+ from c2corg_api.partners.lookups import MemoryLookupCache
+-from c2corg_api.partners.model import FetchContext, HarvestedOuting
+-from c2corg_api.partners.sources import REGISTRY
++from c2corg_api.partners.model import FetchContext, HarvestedOuting, HarvestedRoute
++from c2corg_api.partners.sources import REGISTRY, skitour
+ from c2corg_api.partners.sources.skitour import SkitourAdapter
+ from c2corg_api.partners.transport import FixtureTransport, HttpResponse
+ 
+@@ -638,6 +638,14 @@ def test_real_outing_with_a_summit(real):
+         lon=6.3402,
+         lat=45.435,
+         geom_quality='summit',
++        routes=(
++            HarvestedRoute(
++                external_id='565',
++                title='Roc Rouge, De St François Longchamp',
++                url='https://skitour.fr/topos/565',
++                summit_name='Roc Rouge',
++            ),
++        ),
+     )
+ 
+ 
+@@ -649,6 +657,43 @@ def test_real_outing_with_only_a_start_point(real):
+     assert o.country == 'FR'
+ 
+ 
++def test_real_routes(real):
++    outings = by_id(real)
++    with_topos = {i: [r.external_id for r in o.routes] for i, o in outings.items()}
++    # 21 of the 30 outings link a topo, one links three, one two
++    assert sum(1 for r in with_topos.values() if r) == 21
++    assert with_topos['188886'] == ['198', '812', '9136']
++    assert with_topos['188893'] == ['42', '215']
++    assert with_topos['188865'] == []
++    # two topos are followed by two outings each
++    counts = Counter(r for ids in with_topos.values() for r in ids)
++    assert {r for r, n in counts.items() if n > 1} == {'215', '3183'}
++    # a topo without a comma has no summit name
++    assert outings['188874'].routes[0].summit_name is None
++
++
++def test_routes_of_odd_topos():
++    routes = skitour._routes(
++        [
++            {'id': '12', 'nom': 'Pic &amp; Col, Nord'},
++            {'id': '12', 'nom': 'Pic, again'},  # once each
++            {'id': 'x', 'nom': 'No id'},
++            {'id': '0', 'nom': 'Zero'},
++            {'id': '13', 'nom': ' '},
++            'not a topo',
++        ]
++    )
++    assert routes == (
++        HarvestedRoute(
++            external_id='12',
++            title='Pic & Col, Nord',
++            url='https://skitour.fr/topos/12',
++            summit_name='Pic & Col',
++        ),
++    )
++    assert skitour._routes(None) == () == skitour._routes({'id': '1'})
++
++
+ def test_real_geometry_qualities(real):
+     qualities = Counter(o.geom_quality for o in real.outings)
+     assert qualities == Counter({'summit': 22, 'start': 8})
+@@ -698,6 +743,10 @@ def test_real_dates_are_paris_midnights(real):
+ 
+ def test_real_recording_holds_no_licensed_text(real):
+     text = (FIXTURES / 'skitour' / 'sorties_c1_l200_p1.json').read_text()
+-    for key in ('recit', 'cond', 'photos', 'participants', 'topos', 'gpx', 'cle'):
++    for key in ('recit', 'cond', 'photos', 'participants', 'gpx', 'cle'):
+         assert f'"{key}"' not in text
++    # the linked topos: their id and name only (topo-guide data, CC BY-SA)
++    for item in json.loads(text):
++        for topo in item.get('topos', []):
++            assert set(topo) == {'id', 'nom'}
+     assert 'test-key' not in text
+diff --git a/c2corg_api/tests/views/test_partner_outings.py b/c2corg_api/tests/views/test_partner_outings.py
+index 525a68f4..74423af5 100644
+--- a/c2corg_api/tests/views/test_partner_outings.py
++++ b/c2corg_api/tests/views/test_partner_outings.py
+@@ -10,7 +10,12 @@ from c2corg_api.models.area_association import AreaAssociation
+ from c2corg_api.models.association import Association
+ from c2corg_api.models.document import DocumentGeometry, DocumentLocale
+ from c2corg_api.models.outing import Outing, OutingLocale
+-from c2corg_api.models.partner_outing import PartnerOuting, PartnerSource
++from c2corg_api.models.partner_outing import (
++    PartnerOuting,
++    PartnerOutingRoute,
++    PartnerRoute,
++    PartnerSource,
++)
+ from c2corg_api.models.user import User
+ 
+ TODAY = date(2026, 11, 24)
+@@ -492,6 +497,7 @@ class TestItems:
+             'snow': None,
+             'gpx_url': None,
+             'has_track': False,
++            'routes': [],
+             'region': None,
+             'geometry': {
+                 'geom': '{"type":"Point","coordinates":[100,100]}',
+@@ -516,6 +522,47 @@ class TestItems:
+             'conditions': 'Powder **on the glacier**',
+         }
+ 
++    def test_partner_routes(self, client, data, session):
++        def outing_id(external_id):
++            return (
++                session.query(PartnerOuting.id)
++                .filter_by(source='skitour', external_id=external_id)
++                .scalar()
++            )
++
++        main = PartnerRoute(
++            source='skitour',
++            external_id='12',
++            title='Etendard, Combe NE',
++            url='https://skitour.example/topos/12',
++        )
++        other = PartnerRoute(source='skitour', external_id='13', title='Col, S')
++        session.add_all([main, other])
++        session.flush()
++        session.add_all(
++            [
++                PartnerOutingRoute(
++                    outing_id=outing_id('ext1'), route_id=other.id, position=1
++                ),
++                PartnerOutingRoute(
++                    outing_id=outing_id('ext1'), route_id=main.id, position=0
++                ),
++                PartnerOutingRoute(outing_id=outing_id('ext2'), route_id=main.id),
++            ]
++        )
++        session.flush()
++        items = {i['id']: i for i in listing(client).json['items']}
++        # the main route first; one route can have several outings
++        assert items['skitour:ext1']['routes'] == [
++            {'title': 'Etendard, Combe NE', 'url': 'https://skitour.example/topos/12'},
++            {'title': 'Col, S', 'url': None},
++        ]
++        assert items['skitour:ext2']['routes'] == [
++            {'title': 'Etendard, Combe NE', 'url': 'https://skitour.example/topos/12'}
++        ]
++        assert items['gulliver:g1']['routes'] == []
++        assert items[c2c_id(data.c1)]['routes'] == []
++
+     def test_c2c_titles_use_the_best_locale(self, client, data):
+         def title(**params):
+             items = listing(client, sources='c2c', **params).json['items']
+@@ -591,6 +638,7 @@ class TestItems:
+             'snow': {'top_cm': 40},
+             'gpx_url': 'https://skitour.example/ext1.gpx',
+             'has_track': False,
++            'routes': [],
+             'region': 'Grandes Rousses',
+             'geometry': {
+                 'geom': '{"type":"Point","coordinates":[110,110]}',
+diff --git a/c2corg_api/views/partner_outings.py b/c2corg_api/views/partner_outings.py
+index e31a9b6f..72f8062a 100644
+--- a/c2corg_api/views/partner_outings.py
++++ b/c2corg_api/views/partner_outings.py
+@@ -495,6 +495,29 @@ def _area_titles(session, area_ids, pl):
+     }
+ 
+ 
++def _routes(session, row_ids):
++    """Return {partner outing id: [{title, url}]}: the routes it followed, in order."""
++    if not row_ids:
++        return {}
++    rows = session.execute(
++        text(
++            """
++            SELECT l.outing_id, r.title, r.url
++            FROM guidebook.partner_outing_routes l
++            JOIN guidebook.partner_routes r ON r.id = l.route_id
++            WHERE l.outing_id = ANY(CAST(:ids AS integer[]))
++            ORDER BY l.outing_id, l.position, r.id"""
++        ),
++        {'ids': _array(row_ids)},
++    )
++    routes = {}
++    for row in rows:
++        routes.setdefault(row.outing_id, []).append(
++            {'title': row.title, 'url': row.url}
++        )
++    return routes
++
++
+ # serialisation
+ 
+ 
+@@ -529,7 +552,7 @@ def _partner_author(name):
+     return {'name': name} if name else None
+ 
+ 
+-def _item(row, locales, authors, areas, titles):
++def _item(row, locales, authors, areas, titles, routes):
+     """Return an item of the answer, shaped as a c2c outing.
+ 
+     The fields that are the same are named alike (`type`, `document_id`,
+@@ -580,6 +603,9 @@ def _item(row, locales, authors, areas, titles):
+         'snow': row['snow'],
+         'gpx_url': row['gpx_url'],
+         'has_track': bool(row['has_track']),
++        # the partner's route(s) of the outing (none for the c2c outings: their
++        # routes are associations of the document)
++        'routes': [] if c2c else routes.get(row['row_id'], []),
+         'region': row['region'],
+         'geometry': geometry,
+         'areas': [titles[i] for i in sorted(area_ids) if i in titles],
+@@ -636,9 +662,10 @@ def _list(session, params):
+     area_ids = {i for ids in areas.values() for i in ids}
+     area_ids.update(i for r in rows for i in r['area_ids'] or [])
+     titles = _area_titles(session, area_ids, pl)
++    routes = _routes(session, [r['row_id'] for r in rows if r['source'] != C2C])
+     return {
+         'total': total,
+-        'items': [_item(row, locales, authors, areas, titles) for row in rows],
++        'items': [_item(row, locales, authors, areas, titles, routes) for row in rows],
+         # the health of the sources, the status of the listing at a glance
+         'sources': [
+             {
+diff --git a/c2corg_api/web/openapi.py b/c2corg_api/web/openapi.py
+index 9d54d806..d3033d88 100644
+--- a/c2corg_api/web/openapi.py
++++ b/c2corg_api/web/openapi.py
+@@ -225,6 +225,20 @@ _PARTNER_OUTING = {
+             'type': 'boolean',
+             'description': 'The outing has a track: `GET /partner-outings/{id}/track`.',
+         },
++        'routes': {
++            'type': 'array',
++            'description': 'The route(s) of the outing on the partner site (a '
++            'skitour.fr topo, a gulliver.it itinerary...), the main one first; '
++            'empty for c2c and for the sites without routes.',
++            'items': {
++                'type': 'object',
++                'required': ['title'],
++                'properties': {
++                    'title': {'type': 'string'},
++                    'url': {'type': ['string', 'null']},
++                },
++            },
++        },
+         'region': {'type': ['string', 'null']},
+         'geometry': {
+             'type': ['object', 'null'],
+diff --git a/docs/partner-outings.md b/docs/partner-outings.md
+index 37dd48fd..b287517e 100644
+--- a/docs/partner-outings.md
++++ b/docs/partner-outings.md
+@@ -148,6 +148,27 @@ have no `unaccent`, and `translate()` with the accent table costs about 25 µs a
+ 52 000 locales of the demo database), where the scan and the Python fold take 70 ms for the 3 200 summit and pass
+ titles of the demo (production has about 25 times more: about 1.5 s, only on runs that meet a new summit name).
+ 
++## Partner routes
++
++When a site gives the route of a report an identity of its own, the adapter adds it to the outing
++(`HarvestedOuting.routes`, `partners/model.py` `HarvestedRoute`), and the job (`jobs/partner_routes.py`, after the
++upsert of the outings) stores it in `guidebook.partner_routes`, one row per `(source, external_id)`: the outings of the
++same route share the row. `guidebook.partner_outing_routes` links each outing to its route(s) (`position` 0 for the
++main one; deleted with the outing or the route).
++
++| Source | Route | `external_id` | Url | Position |
++| --- | --- | --- | --- | --- |
++| skitour.fr | the topos linked to the outing (`topos[]` of `/api/sorties?c=1`; 0, 1 or several) | topo id | `skitour.fr/topos/<id>` | none (the summit is the head of the name) |
++| gulliver.it | the itinerary of the report (`comment_post_ID`, its `routes?id=` lookup) | post id | the report link without its date and id | start point |
++| bivouak.net | the topo of the breadcrumb of the detail page | topo id | `topos/topo-<id>-...html` | the summit (map centre) |
++| gipfelbuch.ch | the route named under the summit in the listing | `name:<summit>\|<altitude>\|<route>` (folded): the route id (`/routen/<id>`) is only on the report page, read once per summit | when the page read for the summit is about the same route | the summit |
++| skitourenportal.eu, on-ice.it | no route concept (a free title only): no row | | | |
++
++A route seen again updates its title and keeps the url, summit, elevation and position a new sighting lacks; the links
++of an outing are replaced only when it names routes in the run (a bivouak outing whose detail page was not read keeps
++its links). `GET /partner-outings` adds `routes: [{title, url}]` to each item (`[]` for c2c). The partner routes are
++not linked to the c2c routes or waypoints.
++
+ ## Local demo
+ 
+ Fixture mode runs the real job and the real adapters on recorded answers of the partner sites, so the whole chain
+-- 
+2.43.0
+

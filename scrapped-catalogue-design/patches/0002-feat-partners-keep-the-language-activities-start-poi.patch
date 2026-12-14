@@ -1,0 +1,274 @@
+From 9c18732c3e6737e6d4209aaf743b45469904eaad Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 10:04:19 +0000
+Subject: [PATCH 2/8] feat(partners): keep the language, activities, start
+ point and areas of routes
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Ct7g9UZDXmQZsP2JxiG5A3
+---
+ .../versions/d7a3c9e1f5b2_partner_routes.py   | 51 +++++++++++++++++--
+ c2corg_api/models/partner_outing.py           | 46 +++++++++++++++--
+ c2corg_api/partners/model.py                  |  9 +++-
+ c2corg_api/partners/normalise.py              | 16 ++++--
+ 4 files changed, 107 insertions(+), 15 deletions(-)
+
+diff --git a/alembic_migration/versions/d7a3c9e1f5b2_partner_routes.py b/alembic_migration/versions/d7a3c9e1f5b2_partner_routes.py
+index 4b21cf59..b709ff10 100644
+--- a/alembic_migration/versions/d7a3c9e1f5b2_partner_routes.py
++++ b/alembic_migration/versions/d7a3c9e1f5b2_partner_routes.py
+@@ -3,7 +3,7 @@
+ `partner_routes` holds one row per route of a partner site that gives its
+ routes an identity (skitour.fr topos, gulliver.it itineraries, bivouak.net
+ topos, gipfelbuch.ch routes); `partner_outing_routes` links each partner outing
+-to the route(s) it followed. Not linked to the c2c documents.
++to the route(s) it followed.
+ 
+ Revision ID: d7a3c9e1f5b2
+ Revises: c4e8a2f6d1b3
+@@ -14,6 +14,7 @@ Create Date: 2026-12-08 09:00:00.000000
+ import sqlalchemy as sa
+ from alembic import op
+ from geoalchemy2 import Geometry
++from sqlalchemy.dialects import postgresql
+ 
+ # revision identifiers, used by Alembic.
+ revision = 'd7a3c9e1f5b2'
+@@ -21,7 +22,11 @@ down_revision = 'c4e8a2f6d1b3'
+ branch_labels = None
+ depends_on = None
+ 
+-GEOM_QUALITIES = ('summit', 'start', 'none')
++GEOM_QUALITIES = ('summit', 'none')
++
++
++def _in(column, values):
++    return '{} IN ({})'.format(column, ', '.join(f"'{v}'" for v in values))
+ 
+ 
+ def upgrade():
+@@ -31,13 +36,41 @@ def upgrade():
+         sa.Column('source', sa.String(32), nullable=False),
+         sa.Column('external_id', sa.String(128), nullable=False),
+         sa.Column('title', sa.String(300), nullable=False),
++        sa.Column('lang', sa.String(2)),
+         sa.Column('url', sa.String(500)),
+         sa.Column('summit_name', sa.String(200)),
+         sa.Column('elevation_max', sa.SmallInteger),
++        # no GIN index on `activities`: PostgreSQL 9.6 (production) has no default
++        # operator class for enum arrays
++        sa.Column(
++            'activities',
++            postgresql.ARRAY(
++                postgresql.ENUM(
++                    name='activity_type', schema='guidebook', create_type=False
++                )
++            ),
++            nullable=False,
++            server_default='{}',
++        ),
+         sa.Column(
+             'geom', Geometry(geometry_type='POINT', srid=3857, spatial_index=False)
+         ),
+         sa.Column('geom_quality', sa.String(16), nullable=False, server_default='none'),
++        sa.Column(
++            'start_geom',
++            Geometry(geometry_type='POINT', srid=3857, spatial_index=False),
++        ),
++        sa.Column(
++            'area_ids',
++            postgresql.ARRAY(sa.Integer),
++            nullable=False,
++            server_default='{}',
++        ),
++        sa.Column('details_status', sa.String(16)),
++        sa.Column(
++            'details_attempts', sa.SmallInteger, nullable=False, server_default='0'
++        ),
++        sa.Column('details_fetched_at', sa.DateTime(timezone=True)),
+         sa.Column(
+             'first_seen_at',
+             sa.DateTime(timezone=True),
+@@ -54,9 +87,13 @@ def upgrade():
+             'source', 'external_id', name='uq_partner_routes_source_external_id'
+         ),
+         sa.CheckConstraint(
+-            'geom_quality IN ({})'.format(', '.join(f"'{q}'" for q in GEOM_QUALITIES)),
++            _in('geom_quality', GEOM_QUALITIES),
+             name='partner_routes_geom_quality_check',
+         ),
++        sa.CheckConstraint(
++            _in('details_status', ('ok', 'failed', 'invalid')),
++            name='partner_routes_details_status_check',
++        ),
+         schema='guidebook',
+     )
+     op.create_table(
+@@ -82,6 +119,14 @@ def upgrade():
+         ['route_id'],
+         schema='guidebook',
+     )
++    op.execute(
++        'CREATE INDEX partner_routes_geom_idx '
++        'ON guidebook.partner_routes USING gist (geom)'
++    )
++    op.execute(
++        'CREATE INDEX partner_routes_area_ids_idx '
++        'ON guidebook.partner_routes USING gin (area_ids)'
++    )
+ 
+ 
+ def downgrade():
+diff --git a/c2corg_api/models/partner_outing.py b/c2corg_api/models/partner_outing.py
+index 2c35bae3..dfb7cb0d 100644
+--- a/c2corg_api/models/partner_outing.py
++++ b/c2corg_api/models/partner_outing.py
+@@ -126,9 +126,12 @@ class PartnerOuting(Base):
+     )
+ 
+ 
+-# how the position of a partner route is known: given by the partner, at the
+-# summit or at the start of the route, or unknown
+-ROUTE_GEOM_QUALITIES = ('summit', 'start', 'none')
++# how the position of a partner route is known: the summit, as the partner gives
++# it, or unknown (the start of the route is `start_geom`)
++ROUTE_GEOM_QUALITIES = ('summit', 'none')
++# the state of the details page of a route: read (`ok`), to try again (`failed`),
++# or not usable (`invalid`), see jobs/partner_route_details.py
++DETAILS_STATUSES = ('ok', 'failed', 'invalid')
+ 
+ 
+ class PartnerRoute(Base):
+@@ -137,8 +140,8 @@ class PartnerRoute(Base):
+     One row per route of a partner site that gives its routes an identity
+     (skitour.fr topos, gulliver.it itineraries, bivouak.net topos, gipfelbuch.ch
+     routes), upserted with the outings that follow it: several outings of the
+-    same route share the row. Not linked to the c2c routes or waypoints (yet):
+-    the partner's own identity of the route only.
++    same route share the row. Kept for good (never purged with its outings).
++    Not matched to the c2c documents (yet).
+     """
+ 
+     __tablename__ = 'partner_routes'
+@@ -150,6 +153,12 @@ class PartnerRoute(Base):
+             _in_list('geom_quality', ROUTE_GEOM_QUALITIES),
+             name='partner_routes_geom_quality_check',
+         ),
++        CheckConstraint(
++            _in_list('details_status', DETAILS_STATUSES),
++            name='partner_routes_details_status_check',
++        ),
++        Index('partner_routes_geom_idx', 'geom', postgresql_using='gist'),
++        Index('partner_routes_area_ids_idx', 'area_ids', postgresql_using='gin'),
+         {'schema': schema},
+     )
+ 
+@@ -159,14 +168,41 @@ class PartnerRoute(Base):
+     # when the site gives no id where it is read (gipfelbuch: 'name:...')
+     external_id = Column(String(128), nullable=False)
+     title = Column(String(300), nullable=False)
++    # the language of the title: the default one of the source
++    lang = Column(String(2))
+     # the route page on the partner site, when known
+     url = Column(String(500))
+     summit_name = Column(String(200))
+     elevation_max = Column(SmallInteger)
++    # the union of the activities of its outings. No GIN index: PostgreSQL 9.6
++    # has no default operator class for enum arrays (as partner_outings).
++    activities = Column(
++        ArrayOfEnum(enums.activity_type),
++        nullable=False,
++        default=list,
++        server_default=text("'{}'"),
++    )
++    # the summit (or route) point, when the partner gives it
+     geom = Column(Geometry(geometry_type='POINT', srid=3857, spatial_index=False))
+     geom_quality = Column(
+         String(16), nullable=False, default='none', server_default='none'
+     )
++    # the start (parking) point, when the partner gives it
++    start_geom = Column(Geometry(geometry_type='POINT', srid=3857, spatial_index=False))
++    # the areas (all types) containing geom
++    area_ids = Column(
++        ARRAY(Integer),
++        nullable=False,
++        default=list,
++        server_default=text("'{}'"),
++    )
++    # the details page of the route (NULL: never read); `details_fetched_at` is
++    # the last attempt
++    details_status = Column(String(16))
++    details_attempts = Column(
++        SmallInteger, nullable=False, default=0, server_default=text('0')
++    )
++    details_fetched_at = Column(DateTime(timezone=True))
+     first_seen_at = Column(
+         DateTime(timezone=True), nullable=False, server_default=func.now()
+     )
+diff --git a/c2corg_api/partners/model.py b/c2corg_api/partners/model.py
+index 3e8c8821..8e788222 100644
+--- a/c2corg_api/partners/model.py
++++ b/c2corg_api/partners/model.py
+@@ -57,9 +57,14 @@ class HarvestedRoute:
+     url: str | None = None  # the route page on the partner site
+     summit_name: str | None = None
+     elevation_max: int | None = None
+-    lon: float | None = None  # WGS 84
++    # the summit of the route, WGS 84
++    lon: float | None = None
+     lat: float | None = None
+-    # what lon / lat are: 'summit', 'start' or 'none' (as GeomQuality)
++    # the start (parking) of the route, when the partner gives one
++    start_lon: float | None = None
++    start_lat: float | None = None
++    lang: str | None = None  # of the title
++    # 'summit' when lon / lat are, else 'none'
+     geom_quality: GeomQuality = 'none'
+ 
+ 
+diff --git a/c2corg_api/partners/normalise.py b/c2corg_api/partners/normalise.py
+index 4cd11544..be2695ac 100644
+--- a/c2corg_api/partners/normalise.py
++++ b/c2corg_api/partners/normalise.py
+@@ -209,13 +209,15 @@ def route(
+     elevation_max=None,
+     lon=None,
+     lat=None,
+-    geom_quality='none',
++    start_lon=None,
++    start_lat=None,
++    lang=None,
+ ):
+     """Return a `HarvestedRoute`, or None without an id or a title.
+ 
+     The title and the summit are cleaned (HTML, spaces), the id is stripped;
+-    unusable coordinates are dropped (the quality then is 'none'), as is an
+-    elevation that is not plausible.
++    unusable coordinates are dropped, as is an elevation that is not plausible.
++    `lon` / `lat` are the summit (quality 'summit'), `start_*` the start.
+     """
+     external_id = str(external_id).strip() if external_id is not None else ''
+     title = clean_text(title, 300)
+@@ -224,7 +226,8 @@ def route(
+     elevation = to_int(elevation_max)
+     if not valid_lonlat(lon, lat):
+         lon = lat = None
+-        geom_quality = 'none'
++    if not valid_lonlat(start_lon, start_lat):
++        start_lon = start_lat = None
+     return HarvestedRoute(
+         external_id=external_id,
+         title=title,
+@@ -233,5 +236,8 @@ def route(
+         elevation_max=elevation if elevation and 0 < elevation < 9000 else None,
+         lon=lon,
+         lat=lat,
+-        geom_quality=geom_quality,
++        start_lon=start_lon,
++        start_lat=start_lat,
++        lang=lang,
++        geom_quality='summit' if lon is not None else 'none',
+     )
+-- 
+2.43.0
+
