@@ -452,9 +452,6 @@ requests; the production c2c API answers 429 after many page loads in a row.
   caching of the route matching by route id; sorting by relation first removes the top-N shortcut on the date index (all
   unmeasured at production size).
 - Waypoint links of older outings come only from the backfill; per-route links do not exist yet.
-- Skitour quota accounting of GPX downloads is unknown.
-- Diagram debts: the legacy production fleet is still drawn in a few `docs/architecture` diagrams (owner deferred it).
-- Unsigned commits show Unverified on GitHub (no signing key in the sandbox).
 
 ## 12. Quick pointers
 
