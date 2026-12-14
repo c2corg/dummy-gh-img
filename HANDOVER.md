@@ -311,9 +311,11 @@ Matching stays an optional enhancement (a badge "also on skitour.fr").
 The 4-column variant in the SVG (route_ref, route_title, route_url, waypoint_id, optional start_geom on `partner_outings`)
 is what the JSONB approach replaced; skitour can link several topos per outing, hence a list.
 
-## 8. Suggested direction for the new model (suggestion, not a decision)
+## 8. Plan for the new model (reviewed 2026-12-14, recommendations, owner to confirm)
 
-Goal: a `partner_routes` row that a UI component written for a c2c route can display with few changes.
+Goal: a `partner_routes` row that a UI component written for a c2c route can display with few changes, **without
+growing back the scrapped catalogue** (the owner's pushback of 2026-12-08 still applies: no crawl, no stored c2c match,
+no join table unless a need shows).
 
 **c2c route model to mirror** (`c2corg_api/models/route.py`, class `Route`; **verified** columns): `activities`
 (array), `elevation_min`, `elevation_max`, `height_diff_up`, `height_diff_down`, `route_length`, `difficulties_height`,
@@ -329,33 +331,68 @@ columns (`ratings` uses the c2c enum values; scales c2c lacks stay in `grades_ra
 `ski_rating_min/max` (c2c has one `ski_rating`), `start`, `summits` and `grades_raw` are not c2c columns. Reuse that
 vocabulary and the `enums` of `c2corg_api/models/enums.py`.
 
-Plan I would propose (each step is a PR-sized unit; check the order with the owner):
+### 8.1 Review of the first draft of this plan
 
-1. **Table `partner_routes`** keyed `(source, external_id)` with the c2c-like columns above as real, typed, nullable
-   columns (not JSON) for what is filterable or sortable (activities, orientations, elevations, height gains, length,
-   ski_rating, the main ratings) and a JSONB for the long tail (`grades_raw`, source-specific). Keep `title`, `lang`,
-   `url`, `summit_name`, `geom` (summit), `start_geom`, `area_ids`, `first_seen_at`, `fetched_at`; add `outing_count`
-   and `last_outing_date` only if the counting query is too slow (derive first).
-2. **Link `partner_outing_routes(outing_id, route_id, position)`** or keep `partner_outings.routes[].id` and join by
-   `(source, id)`. The first is cleaner for per-route aggregates; the second keeps the harvest write path unchanged.
-3. **Per-route waypoint links** `partner_route_waypoints(route_id, document_id, role summit|start|end|hut, method, score)`,
-   the table the report recommended (option B), replacing "a route inherits the links of all its outings".
-   `partner_outing_waypoints` stays for outings. Summits per topo come from skitour `/api/topo/{id}` (`sommets[]`,
-   `refuges`, `depart`).
-4. **API**: a route item with the same field names as the c2c route (`document_id` null for partner routes or a
-   synthetic `partner:<source>:<id>`, `type: 'r'`, `title`, `activities`, `elevation_max`, `height_diff_up`,
-   `orientations`, `ski_rating`, ..., `geometry`, `areas`, `credit`, `url`) so the UI can mix both lists; plus
-   `outing_count`, `last_outing_date`, `source`, `match` (optional). Keep `GET /partner-routes` as the entry point.
-5. **Backfill**: populate the table from `partner_outings.routes` (`SELECT DISTINCT source, route id`) with the most
-   recent outing's title, then from the facts of PR 2920. The previous design's upsert (`jobs/partner_routes.py`,
-   patch 0001) is the template; its tri-state semantics (NULL keep / empty delete) are still needed for outings.
-6. **Matching** (optional): reuse `partners/route_matching.py` and the `partner_route_documents` shape of patch 0007
-   only if the owner wants a stored link and a manual override; the thresholds and the "no match on a near-tie" rule
-   stay.
+What the review changed (each point checked against `origin/master` `60f76aec` and PR 2920 `cc74647`):
 
-Decisions to ask the owner before building: (a) rebuild PR 2920 around the table or open a new PR; (b) typed columns vs
-JSONB for the facts; (c) keep or drop `partners.route_details_*` crawls (the owner dislikes extra crawl; facts now come
-from listing and API pages in 2920); (d) do per-route waypoint links go in this PR; (e) stored c2c match or read-time.
+- **What to salvage from 2920** (**verified** on its diff): most of its weight is adapter parsing (`normalise.py` +109,
+  `gulliver.py` +155, `skitour.py` +125, fixtures and tests) and `HarvestedRoute.facts`. That is the reusable part. Its
+  storage part is what a table removes: `_keep_stored_facts` in `jobs/harvest_partner_outings.py` re-reads the stored
+  outings so that a run without facts does not erase them; with a table, the route upsert does it with `COALESCE`.
+- **Listing mode was missing from the steps**: section 2 notes that `GET /partner-routes` requires `w` or `r`
+  (**verified**, `views/partner_routes.py:78`); a route list the UI can browse needs `bbox` / `a` / `act` like the
+  outings. Added to step 3.
+- **Synthetic `document_id` dropped**: the UI types `document_id` as a number and uses it to build links; a string
+  `partner:<source>:<id>` would break those silently. Use `document_id: null` and an explicit `source` + `id`.
+- **Link table deferred**: keep `partner_outings.routes[].id` as the outing to route link (its tri-state semantics and
+  PR 2891 already rely on it) and join on `(source, id)`; a `partner_outing_routes` table only if the aggregates are slow.
+- **Alembic head** is now `cd37b5fe8bad` (avalanche bulletin), not `b8d4f2a6c1e9`: rebase the new migration on it.
+- **Backfill is a job, not a migration**: the API is deployed alone and `alembic upgrade head` runs while the old
+  version serves; fill the table from `jobs/backfill_partner_outings.py` (or a one-off CLI), idempotent.
+- **`ski_rating`**: c2c's single `ski_rating` is the hardest passage; store 2920's `ski_rating_max` there and keep
+  `ski_rating_min` in the JSONB tail.
+- **Reconciliation and licence** were not addressed: add `last_seen_at` (no purge in v1, hide routes not seen for N
+  years if needed later) and a per-row `licence` / credit (skitour topo-guide facts are CC BY-SA 4.0, outing data
+  CC BY-NC-ND 4.0).
+- **Identity**: this environment already sets `GIT_AUTHOR_*` / `GIT_COMMITTER_*` to the owner, so commits pass the
+  authorship hook and CI job (section 9). Branch name must be `feature/...`, never the session's `claude/...`.
+
+### 8.2 Steps (each a PR-sized unit)
+
+0. **Decide with the owner** (recommended answers in bold): (a) **new PR from master** salvaging 2920's adapter code,
+   then close 2920 (rebasing 120 commits of conflicts onto a design it argues against is more work than a port);
+   (b) **typed columns** for what is filtered or sorted, **JSONB** for the tail; (c) **no `route_details_*` crawl**: facts
+   come from listing / API pages already read; (d) **per-route waypoint links in a later PR**; (e) **read-time matching**,
+   no stored c2c match.
+1. **Table `guidebook.partner_routes`** (expand-only migration on `cd37b5fe8bad`): `id` serial PK; `source`,
+   `external_id`, UNIQUE `(source, external_id)`; `title`, `lang`, `url` (only when `route_url` cannot build it:
+   gulliver, gipfelbuch); `activities` activity_type[] (union of its outings); typed nullable facts with c2c names and
+   enums: `elevation_min`, `elevation_max`, `height_diff_up`, `height_diff_access`, `route_length`, `orientations`,
+   `ski_rating`, `ski_exposition`, `global_rating`, `rock_free_rating`, `ice_rating`, `mixed_rating`,
+   `engagement_rating`, `hiking_rating`, `snowshoe_rating`, `mtb_height_diff_portages`; `extra` JSONB (`grades_raw`,
+   `ski_rating_min`, `start`, `summits`, source-specific); `start_geom` POINT 3857, `area_ids` int[] (GIN);
+   `licence`; `first_seen_at`, `last_seen_at`, `facts_fetched_at`. No `outing_count` / `last_outing_date` columns:
+   derive them (GIN `jsonb_path_ops` on `partner_outings.routes`), store only if measured slow.
+2. **Harvest writes the table**: port 2920's parsing into `HarvestedRoute.facts`; after the outings upsert, upsert
+   `partner_routes` by `(source, external_id)` with per-column `COALESCE(excluded.x, stored.x)` (a sighting without facts
+   keeps them; a newer title replaces the old one). Stop writing `facts` into `partner_outings.routes`; drop
+   `_keep_stored_facts`. `routes` entries stay `{id, title, url?}`. Template: `jobs/partner_routes.py` of patch 0001.
+3. **API**: `GET /partner-routes` items shaped like a c2c route listing item (`document_id: null`, `type: 'r'`, `source`,
+   `id`, `title`, `activities`, the fact columns under their c2c names, `geometry` (start), `areas`, `url`, `credit`,
+   `licence`) plus `outing_count`, `last_outing_date`. Keep `w=` / `r=`, **add a listing mode** (`bbox`, `a`, `act`,
+   `limit`, `offset`, sorted by last outing). OpenAPI, `routes.txt` and contract snapshots.
+4. **Backfill**: one idempotent pass creating the rows from the distinct `(source, routes[].id)` of `partner_outings`
+   (title of the most recent outing), then facts as the next runs (skitour `/api/topos` pages, gulliver lookups) read
+   them. Run `python -m c2corg_api.partners shapes skitour` with a valid key before relying on `/api/topos`.
+5. **Later PR, per-route waypoint links** `partner_route_waypoints(route_id, document_id, role summit|start|end|hut,
+   method, score)` (the report's option B), fed by skitour `/api/topo/{id}` (`sommets[]`, `refuges`, `depart`) within the
+   1000 / 24 h quota; replaces "a route inherits the links of all its outings".
+6. **Optional, matching**: reuse `partners/route_matching.py` at read time; a stored `partner_route_documents` (patch
+   0007) only if a manual override is wanted. Thresholds and the near-tie rule stay (safety, section 5).
+
+Also in step 1-3: update `docs/partner-outings.md` ("Partner routes" no longer says "a route has no row of its own"),
+the comment on `PartnerOuting.routes` and the `HarvestedRoute` docstring. PR 2891 keeps working (it reads
+`routes[].id`); rebase it after.
 
 ## 9. Constraints, conventions and gotchas (all **verified** in the session unless stated)
 
