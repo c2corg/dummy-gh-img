@@ -26,10 +26,13 @@ not copied here.
 
 The owner (GitHub `eddy-geek`, Camptocamp) wants, in their words:
 
-> I want to revert this decision and actually have a dedicated partner route with an as-close-as-possible model for
-> c2c and partner routes, to simplify integration on the ui side.
+> I want to revert this decision and actually have a dedicated partner route table with an as-close-as-possible model for
+> c2c and partner routes, to simplify integration on the ui side. With the current design the facts of a route
+(grades, orientations, height gain, start, summits) live in the outings' JSON and have to be re-derived per
+request; the UI wants one object per route, comparable to a c2c route; and the per-route waypoint links (section 4.3)
+need a home.
 
-"This decision" is the one written in the description of PR 2792:
+"This decision" to be reverted is the one written in the description of PR 2792:
 
 > The first version of this PR had a catalogue of partner routes (`partner_routes`, `partner_outing_routes`,
 > `partner_route_documents`, a details crawl, stored c2c route matches). The tables were dropped: the route data is
@@ -43,10 +46,6 @@ route**, so that the UI can render a partner route with the components it alread
 c2c vocabulary, but inline in the outings. Whether PR 2920 is rebuilt around a table or a new PR replaces it is to be
 decided with the owner (see section 8).
 
-Why the owner changed their mind is not written in the thread. Reasonable guesses, to confirm: the facts of a route
-(grades, orientations, height gain, start, summits) now live in the outings' JSON and have to be re-derived per
-request; the UI wants one object per route, comparable to a c2c route; and the per-route waypoint links (section 4.3)
-need a home.
 
 ## 2. State of the world on 2026-12-14
 
