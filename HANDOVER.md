@@ -359,8 +359,10 @@ What the review changed (each point checked against `origin/master` `60f76aec` a
 
 ### 8.2 Steps (each a PR-sized unit)
 
-0. **Decide with the owner** (recommended answers in bold): (a) **new PR from master** salvaging 2920's adapter code,
-   then close 2920 (rebasing 120 commits of conflicts onto a design it argues against is more work than a port);
+0. **Decide with the owner** (recommended answers in bold): (a) **build on 2920**: it has one conflict with master
+   (`web/openapi.py`, **verified** with `git merge-tree`; and one with 2891, `views/partner_routes.py`), so rebase it on
+   master after 2891 is merged and add the table as new commits on the same branch (or a PR stacked on it), replacing
+   its inline storage; retitle it;
    (b) **typed columns** for what is filtered or sorted, **JSONB** for the tail; (c) **no `route_details_*` crawl**: facts
    come from listing / API pages already read; (d) **per-route waypoint links in a later PR**; (e) **read-time matching**,
    no stored c2c match.
@@ -390,9 +392,47 @@ What the review changed (each point checked against `origin/master` `60f76aec` a
 6. **Optional, matching**: reuse `partners/route_matching.py` at read time; a stored `partner_route_documents` (patch
    0007) only if a manual override is wanted. Thresholds and the near-tie rule stay (safety, section 5).
 
+Order of merges (see 8.3): **2891 first**, then 2920 rebased on it, then steps 1-4.
+
 Also in step 1-3: update `docs/partner-outings.md` ("Partner routes" no longer says "a route has no row of its own"),
 the comment on `PartnerOuting.routes` and the `HarvestedRoute` docstring. PR 2891 keeps working (it reads
-`routes[].id`); rebase it after.
+`routes[].id`).
+
+### 8.3 PR 2891: the API a c2c route or waypoint page uses
+
+PR 2891 (`GET /partner-outings?for_route=` / `for_waypoint=`, each item with `relation` `route|summit|nearby` and, for
+`route`, `match: {document_id, title, score}`) is what c2corg/c2c_ui#5550 plans to call from the route and waypoint
+pages (`RecentOutingsBox.vue`, `use-close-partner-outings.ts`); `GET /partner-routes?w=|r=` is only the optional route
+cards ("also on skitour.fr: this topo, 23 outings"). So the table must serve 2891, not compete with it.
+
+How it works today (**verified** on its diff, `views/partner_routes.py` `analyse` and `routes_matching`, shared with
+`GET /partner-routes`): for `for_route` it reads every stored outing linked (role `summit`) to the main waypoint and the
+associated waypoints of the route, groups their `routes[]` by `(source, id)`, takes the most recent title, runs the
+matcher per group, then selects the outings whose `routes` contain a matched id (JSONB containment, no index), at most
+50 matched routes. Everything is per request; the documented costs are +3 queries (`for_waypoint`) and up to +10
+(`for_route`).
+
+Consequences for the design:
+
+- **Keep the outing as the unit of the answer and keep its shape.** `relation` and `match` stay on outing items; the
+  table changes nothing the UI of #5550 is being written against. A new field is additive only: `route_ref:
+  {source, id}` on `route` items (already derivable from `routes[0]`) so the UI can attach the outing to a route card.
+- **Keep `(source, external_id)` = `routes[].id` as the key** of `partner_routes` (step 1/8.1): 2891's containment
+  query and grouping keep working unchanged; that is the main reason not to introduce a `partner_outing_routes` table
+  with surrogate ids now.
+- **The table makes 2891 cheaper and better, as a follow-up inside step 3:** `analyse` reads the distinct
+  `partner_routes` rows of the waypoints (title, activities, elevation) instead of grouping outings; the matcher gets the
+  route's `activities` from the row (the union of its outings, not one outing's) and could use `elevation_max` against
+  the c2c summit altitude as a second signal (precision first, section 5). The GIN `jsonb_path_ops` index on
+  `partner_outings.routes` (step 1) serves both 2891's selection and the derived `outing_count`.
+- **Per-route waypoint links (step 5) change `summit`** from "an outing linked to the summit" to also "an outing of a
+  route linked to the summit" (the outings that name a topo but carry no waypoint link of their own). Additive for the
+  UI, more outings in the `summit` group; do it in step 5, not before.
+- **`GET /partner-routes?r=` and `relation = route` must agree**: both call `routes_matching`; keep a single function
+  when the table lands, and add a test that the route cards of `?r=` are exactly the routes of the `route` outings.
+- **Merge order**: 2891 has no schema change and #5550 waits on it; 2920 conflicts with it in `views/partner_routes.py`.
+  Merge 2891 first (rebase it on master: one conflict, `web/openapi.py`), then rebase 2920 and the table on it, so the
+  table work edits `analyse` / `routes_matching` once instead of fighting a parallel copy.
 
 ## 9. Constraints, conventions and gotchas (all **verified** in the session unless stated)
 
