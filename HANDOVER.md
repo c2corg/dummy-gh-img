@@ -2,8 +2,12 @@
 
 Written 2026-12-14 for the next agent. Sources: the session that built c2corg/v6_api PR 2792 (merged) and PR 2891
 (open), the PR 2920 description, the git history, and the exploratory artifact. Everything marked **verified** was
-checked against code, GitHub or the live APIs during that session. Everything marked **suggestion** is a proposal, not
-a decision.
+checked against code, GitHub or the live APIs during that session. Revised the same day after a review with the owner:
+section 8 is the agreed plan.
+
+**Start here**: section 8 (the plan and its steps), then section 9 (repo rules that will block a push otherwise).
+Sections 3-7 are background: why the catalogue was dropped, what it looked like (to borrow code from), the matcher and
+the report's numbers. Section 7 records options of 2026-12-08, some superseded by section 8.
 
 Contents of this folder (the orphan branch):
 
@@ -43,8 +47,8 @@ need a home.
 So the next step is a **real `partner_routes` table whose columns and API shape are as close as possible to a c2c
 route**, so that the UI can render a partner route with the components it already has for c2c routes. PR 2920
 (branch `feat/partner-route-facts`, by the owner) is the current vehicle: it already carries "facts" of the routes in
-c2c vocabulary, but inline in the outings. Whether PR 2920 is rebuilt around a table or a new PR replaces it is to be
-decided with the owner (see section 8).
+c2c vocabulary, but inline in the outings. Decided: the table is built on the PR 2920 branch, after PR 2891 is
+merged (section 8).
 
 
 ## 2. State of the world on 2026-12-14
@@ -52,8 +56,8 @@ decided with the owner (see section 8).
 | Item | State |
 | --- | --- |
 | c2corg/v6_api PR 2792 `feat(partners): routes, waypoint links and skitour GPX of the partner outings` | **merged** to `master` (merge commit `390b4a7e`) |
-| PR 2891 `feat(partners): label the nearby outings of a route or a waypoint by relation (route, summit, nearby)` | **open**, base `master` (it was stacked on 2792), 4 commits, +1187/-66 over 10 files, **203 commits behind master, conflicting** (`mergeable_state: dirty`) |
-| PR 2920 `feat(partners): facts of the routes, in c2c's vocabulary, inline in the outings` | **open**, 1 commit (`cc74647`), 29 files, +1899/-62, **120 commits behind master, conflicting** (`mergeable_state: dirty`) |
+| PR 2891 `feat(partners): label the nearby outings of a route or a waypoint by relation (route, summit, nearby)` | **open**, base `master` (it was stacked on 2792), 4 commits, +1187/-66 over 10 files, **203 commits behind master, conflicting** (`mergeable_state: dirty`): one file, `web/openapi.py` |
+| PR 2920 `feat(partners): facts of the routes, in c2c's vocabulary, inline in the outings` | **open**, 1 commit (`cc74647`), 29 files, +1899/-62, **120 commits behind master, conflicting** (`mergeable_state: dirty`): one file, `web/openapi.py` |
 | c2corg/c2c_ui issue 5550 | open: the UI work for `for_route` / `for_waypoint` / `relation` (PR 2891) |
 | `master` | `60f76aec` at the time of writing. Since the merge of 2792 it also has: the partner outings backfill (`cf69390d`, routes, waypoint links and GPX of the older outings), `fix(partners): match partner routes on real titles (#2905)` (`404724e4`, matcher rewrite), several waypoint linking fixes, and new git hooks (section 9) |
 
@@ -66,7 +70,7 @@ What `master` has today for partner routes (**verified** on `origin/master`):
 - `GET /partner-routes` (`views/partner_routes.py`, 498 lines): routes derived at request time, grouped by
   `(source, route id)` from the outings linked to a c2c waypoint (`w=`) or a c2c route (`r=`). It is **not** a general
   listing: `parse_params` requires `w` or `r` (`w or r is required`), refuses both together, and has no default date
-  window. A dedicated table needs a new listing mode (by area, bbox or activity) as well.
+  window. Kept that way: no general listing is planned (section 8).
 - `partners/route_matching.py` (316 lines, pure, no DB): title matcher partner route to c2c route (section 5).
 - skitour GPX tracks, `partners/places.py`, `jobs/partner_waypoints.py`, `jobs/partner_tracks.py`,
   `jobs/backfill_partner_outings.py`.
@@ -298,7 +302,7 @@ now wants partner routes modelled like c2c routes "to simplify the UI". These ar
 routes **next to** c2c routes (both attached to the same waypoint, same row layout) rather than as the **same** route.
 Matching stays an optional enhancement (a badge "also on skitour.fr").
 
-## 7. Options considered on 2026-12-08 (for the record)
+## 7. Options considered on 2026-12-08 (for the record, partly superseded by section 8)
 
 | | Idea | Verdict at the time |
 | --- | --- | --- |
@@ -311,11 +315,23 @@ Matching stays an optional enhancement (a badge "also on skitour.fr").
 The 4-column variant in the SVG (route_ref, route_title, route_url, waypoint_id, optional start_geom on `partner_outings`)
 is what the JSONB approach replaced; skitour can link several topos per outing, hence a list.
 
-## 8. Plan for the new model (reviewed 2026-12-14, recommendations, owner to confirm)
+## 8. The plan (agreed with the owner on 2026-12-14)
 
 Goal: a `partner_routes` row that a UI component written for a c2c route can display with few changes, **without
-growing back the scrapped catalogue** (the owner's pushback of 2026-12-08 still applies: no crawl, no stored c2c match,
-no join table unless a need shows).
+growing back the scrapped catalogue** (the owner's pushback of 2026-12-08 still applies: no crawl, no new endpoint mode,
+no link tables unless a need shows).
+
+### 8.1 Decisions
+
+| | Decision |
+| --- | --- |
+| Vehicle | **One branch, one PR: PR 2920** (`feat/partner-route-facts`), rebased on master after 2891 is merged, the table added as new commits replacing its inline storage of facts, then retitled (e.g. `feat(partners): a table of the partner routes, in c2c's vocabulary`). 2920 has one conflict with master (`web/openapi.py`) and one with 2891 (`views/partner_routes.py`), **verified** with `git merge-tree` |
+| Facts storage | **One JSONB `facts` column keyed by c2c `Route` column names**, values checked against `models/enums.py` on write. Typed columns only where a filter needs them: `activities` (and `elevation_max` if a sort or filter wants it). 2920's `facts` dict maps onto it almost unchanged |
+| API | **The 2891 call carries the route cards**: with `for_route` / `for_waypoint`, `GET /partner-outings` answers `items` plus a `routes` list. `GET /partner-routes` stays as on master (`w=` / `r=`), **no general listing mode** (no UI page browses partner routes by area) |
+| Link outing to route | **Keep `partner_outings.routes[].id`**; the table's key `(source, external_id)` is that id. No `partner_outing_routes` table |
+| Crawl | **None**: facts come from the listing / API pages 2920 already reads (skitour `/api/topos`, gulliver route lookups). No `route_details_*` phase |
+| Matching to c2c routes | **At read time** with `partners/route_matching.py`, as master and 2891 do; no stored match (section 5: precision first) |
+| Per-route waypoint links | **Later PR** (see 8.4) |
 
 **c2c route model to mirror** (`c2corg_api/models/route.py`, class `Route`; **verified** columns): `activities`
 (array), `elevation_min`, `elevation_max`, `height_diff_up`, `height_diff_down`, `route_length`, `difficulties_height`,
@@ -331,108 +347,68 @@ columns (`ratings` uses the c2c enum values; scales c2c lacks stay in `grades_ra
 `ski_rating_min/max` (c2c has one `ski_rating`), `start`, `summits` and `grades_raw` are not c2c columns. Reuse that
 vocabulary and the `enums` of `c2corg_api/models/enums.py`.
 
-### 8.1 Review of the first draft of this plan
+Note: c2c's single `ski_rating` is the hardest passage: store 2920's `ski_rating_max` under `ski_rating`, keep
+`ski_rating_min` as is in `facts`.
 
-What the review changed (each point checked against `origin/master` `60f76aec` and PR 2920 `cc74647`):
-
-- **What to salvage from 2920** (**verified** on its diff): most of its weight is adapter parsing (`normalise.py` +109,
-  `gulliver.py` +155, `skitour.py` +125, fixtures and tests) and `HarvestedRoute.facts`. That is the reusable part. Its
-  storage part is what a table removes: `_keep_stored_facts` in `jobs/harvest_partner_outings.py` re-reads the stored
-  outings so that a run without facts does not erase them; with a table, the route upsert does it with `COALESCE`.
-- **Listing mode was missing from the steps**: section 2 notes that `GET /partner-routes` requires `w` or `r`
-  (**verified**, `views/partner_routes.py:78`); a route list the UI can browse needs `bbox` / `a` / `act` like the
-  outings. Added to step 3.
-- **Synthetic `document_id` dropped**: the UI types `document_id` as a number and uses it to build links; a string
-  `partner:<source>:<id>` would break those silently. Use `document_id: null` and an explicit `source` + `id`.
-- **Link table deferred**: keep `partner_outings.routes[].id` as the outing to route link (its tri-state semantics and
-  PR 2891 already rely on it) and join on `(source, id)`; a `partner_outing_routes` table only if the aggregates are slow.
-- **Alembic head** is now `cd37b5fe8bad` (avalanche bulletin), not `b8d4f2a6c1e9`: rebase the new migration on it.
-- **Backfill is a job, not a migration**: the API is deployed alone and `alembic upgrade head` runs while the old
-  version serves; fill the table from `jobs/backfill_partner_outings.py` (or a one-off CLI), idempotent.
-- **`ski_rating`**: c2c's single `ski_rating` is the hardest passage; store 2920's `ski_rating_max` there and keep
-  `ski_rating_min` in the JSONB tail.
-- **Reconciliation and licence** were not addressed: add `last_seen_at` (no purge in v1, hide routes not seen for N
-  years if needed later) and a per-row `licence` / credit (skitour topo-guide facts are CC BY-SA 4.0, outing data
-  CC BY-NC-ND 4.0).
-- **Identity**: this environment already sets `GIT_AUTHOR_*` / `GIT_COMMITTER_*` to the owner, so commits pass the
-  authorship hook and CI job (section 9). Branch name must be `feature/...`, never the session's `claude/...`.
-
-### 8.2 Steps (each a PR-sized unit)
-
-0. **Decide with the owner** (recommended answers in bold): (a) **build on 2920**: it has one conflict with master
-   (`web/openapi.py`, **verified** with `git merge-tree`; and one with 2891, `views/partner_routes.py`), so rebase it on
-   master after 2891 is merged and add the table as new commits on the same branch (or a PR stacked on it), replacing
-   its inline storage; retitle it;
-   (b) **typed columns** for what is filtered or sorted, **JSONB** for the tail; (c) **no `route_details_*` crawl**: facts
-   come from listing / API pages already read; (d) **per-route waypoint links in a later PR**; (e) **read-time matching**,
-   no stored c2c match.
-1. **Table `guidebook.partner_routes`** (expand-only migration on `cd37b5fe8bad`): `id` serial PK; `source`,
-   `external_id`, UNIQUE `(source, external_id)`; `title`, `lang`, `url` (only when `route_url` cannot build it:
-   gulliver, gipfelbuch); `activities` activity_type[] (union of its outings); typed nullable facts with c2c names and
-   enums: `elevation_min`, `elevation_max`, `height_diff_up`, `height_diff_access`, `route_length`, `orientations`,
-   `ski_rating`, `ski_exposition`, `global_rating`, `rock_free_rating`, `ice_rating`, `mixed_rating`,
-   `engagement_rating`, `hiking_rating`, `snowshoe_rating`, `mtb_height_diff_portages`; `extra` JSONB (`grades_raw`,
-   `ski_rating_min`, `start`, `summits`, source-specific); `start_geom` POINT 3857, `area_ids` int[] (GIN);
-   `licence`; `first_seen_at`, `last_seen_at`, `facts_fetched_at`. No `outing_count` / `last_outing_date` columns:
-   derive them (GIN `jsonb_path_ops` on `partner_outings.routes`), store only if measured slow.
-2. **Harvest writes the table**: port 2920's parsing into `HarvestedRoute.facts`; after the outings upsert, upsert
-   `partner_routes` by `(source, external_id)` with per-column `COALESCE(excluded.x, stored.x)` (a sighting without facts
-   keeps them; a newer title replaces the old one). Stop writing `facts` into `partner_outings.routes`; drop
-   `_keep_stored_facts`. `routes` entries stay `{id, title, url?}`. Template: `jobs/partner_routes.py` of patch 0001.
-3. **API**: `GET /partner-routes` items shaped like a c2c route listing item (`document_id: null`, `type: 'r'`, `source`,
-   `id`, `title`, `activities`, the fact columns under their c2c names, `geometry` (start), `areas`, `url`, `credit`,
-   `licence`) plus `outing_count`, `last_outing_date`. Keep `w=` / `r=`, **add a listing mode** (`bbox`, `a`, `act`,
-   `limit`, `offset`, sorted by last outing). OpenAPI, `routes.txt` and contract snapshots.
-4. **Backfill**: one idempotent pass creating the rows from the distinct `(source, routes[].id)` of `partner_outings`
-   (title of the most recent outing), then facts as the next runs (skitour `/api/topos` pages, gulliver lookups) read
-   them. Run `python -m c2corg_api.partners shapes skitour` with a valid key before relying on `/api/topos`.
-5. **Later PR, per-route waypoint links** `partner_route_waypoints(route_id, document_id, role summit|start|end|hut,
-   method, score)` (the report's option B), fed by skitour `/api/topo/{id}` (`sommets[]`, `refuges`, `depart`) within the
-   1000 / 24 h quota; replaces "a route inherits the links of all its outings".
-6. **Optional, matching**: reuse `partners/route_matching.py` at read time; a stored `partner_route_documents` (patch
-   0007) only if a manual override is wanted. Thresholds and the near-tie rule stay (safety, section 5).
-
-Order of merges (see 8.3): **2891 first**, then 2920 rebased on it, then steps 1-4.
-
-Also in step 1-3: update `docs/partner-outings.md` ("Partner routes" no longer says "a route has no row of its own"),
-the comment on `PartnerOuting.routes` and the `HarvestedRoute` docstring. PR 2891 keeps working (it reads
-`routes[].id`).
-
-### 8.3 PR 2891: the API a c2c route or waypoint page uses
+### 8.2 PR 2891: the API the c2c route and waypoint pages use
 
 PR 2891 (`GET /partner-outings?for_route=` / `for_waypoint=`, each item with `relation` `route|summit|nearby` and, for
 `route`, `match: {document_id, title, score}`) is what c2corg/c2c_ui#5550 plans to call from the route and waypoint
-pages (`RecentOutingsBox.vue`, `use-close-partner-outings.ts`); `GET /partner-routes?w=|r=` is only the optional route
-cards ("also on skitour.fr: this topo, 23 outings"). So the table must serve 2891, not compete with it.
+pages (`RecentOutingsBox.vue`, `use-close-partner-outings.ts`). The table serves it, it does not compete with it.
 
-How it works today (**verified** on its diff, `views/partner_routes.py` `analyse` and `routes_matching`, shared with
+How it works (**verified** on its diff, `views/partner_routes.py` `analyse` and `routes_matching`, shared with
 `GET /partner-routes`): for `for_route` it reads every stored outing linked (role `summit`) to the main waypoint and the
 associated waypoints of the route, groups their `routes[]` by `(source, id)`, takes the most recent title, runs the
-matcher per group, then selects the outings whose `routes` contain a matched id (JSONB containment, no index), at most
-50 matched routes. Everything is per request; the documented costs are +3 queries (`for_waypoint`) and up to +10
-(`for_route`).
+matcher per group, then selects the outings whose `routes` contain a matched id (JSONB containment, no index yet), at
+most 50 matched routes. Costs documented: +3 queries (`for_waypoint`), up to +10 (`for_route`). No schema change.
 
-Consequences for the design:
+What the table changes for it:
 
-- **Keep the outing as the unit of the answer and keep its shape.** `relation` and `match` stay on outing items; the
-  table changes nothing the UI of #5550 is being written against. A new field is additive only: `route_ref:
-  {source, id}` on `route` items (already derivable from `routes[0]`) so the UI can attach the outing to a route card.
-- **Keep `(source, external_id)` = `routes[].id` as the key** of `partner_routes` (step 1/8.1): 2891's containment
-  query and grouping keep working unchanged; that is the main reason not to introduce a `partner_outing_routes` table
-  with surrogate ids now.
-- **The table makes 2891 cheaper and better, as a follow-up inside step 3:** `analyse` reads the distinct
-  `partner_routes` rows of the waypoints (title, activities, elevation) instead of grouping outings; the matcher gets the
-  route's `activities` from the row (the union of its outings, not one outing's) and could use `elevation_max` against
-  the c2c summit altitude as a second signal (precision first, section 5). The GIN `jsonb_path_ops` index on
-  `partner_outings.routes` (step 1) serves both 2891's selection and the derived `outing_count`.
-- **Per-route waypoint links (step 5) change `summit`** from "an outing linked to the summit" to also "an outing of a
-  route linked to the summit" (the outings that name a topo but carry no waypoint link of their own). Additive for the
-  UI, more outings in the `summit` group; do it in step 5, not before.
-- **`GET /partner-routes?r=` and `relation = route` must agree**: both call `routes_matching`; keep a single function
-  when the table lands, and add a test that the route cards of `?r=` are exactly the routes of the `route` outings.
-- **Merge order**: 2891 has no schema change and #5550 waits on it; 2920 conflicts with it in `views/partner_routes.py`.
-  Merge 2891 first (rebase it on master: one conflict, `web/openapi.py`), then rebase 2920 and the table on it, so the
-  table work edits `analyse` / `routes_matching` once instead of fighting a parallel copy.
+- **Outing items keep their shape** (`relation`, `match`): #5550 is written against it. The answer only gains the
+  `routes` list (one item per partner route named by the returned outings: the route shape of 8.3) so the UI renders
+  route cards and attaches each outing to its card by `routes[0].id`, in **one request**. The cards and the `route`
+  relation agree by construction (same rows).
+- `analyse` reads the distinct `partner_routes` rows of the waypoints (title, activities, facts) instead of grouping
+  outings; the matcher gets the route's `activities` from the row (union of its outings).
+- A GIN `jsonb_path_ops` index on `partner_outings.routes` serves 2891's containment and the derived `outing_count`.
+
+### 8.3 Steps (commits on the 2920 branch)
+
+0. **Merge 2891 first**: rebase on master (one conflict, `web/openapi.py`), mark ready, owner merges. #5550 waits on it.
+1. **Rebase 2920** on the new master (resolve `views/partner_routes.py` against 2891).
+2. **Table `guidebook.partner_routes`**, expand-only migration on the alembic head (`cd37b5fe8bad` at the time of
+   writing, check again): `id` serial PK; `source`, `external_id`, UNIQUE `(source, external_id)`; `title`, `lang`,
+   `url` (only when the adapter's `route_url` cannot build it: gulliver, gipfelbuch); `activities` activity_type[];
+   `facts` JSONB; `start_geom` POINT 3857; `area_ids` int[] (GIN); `licence`; `first_seen_at`, `last_seen_at`,
+   `facts_fetched_at`. Plus the GIN index on `partner_outings.routes`. No `outing_count` / `last_outing_date` columns:
+   derive them, store only if measured slow. No purge in v1 (`last_seen_at` allows hiding later).
+3. **Harvest writes the table**, in the transaction of the outings upsert: upsert by `(source, external_id)` with
+   `COALESCE(excluded.x, stored.x)` per column (a sighting without facts keeps them; a newer title replaces the old
+   one). Stop writing `facts` into `partner_outings.routes`; delete 2920's `_keep_stored_facts`. `routes` entries stay
+   `{id, title, url?}`. Template: `jobs/partner_routes.py` of patch 0001.
+4. **API**: route items shaped like a c2c route listing item (`document_id: null`, `type: 'r'`, `source`, `id`, `title`,
+   `activities`, the facts under their c2c names flattened in the item, `geometry` (start), `areas`, `url`, `credit`,
+   `licence`, `outing_count`, `last_outing_date`). Served by `GET /partner-routes?w=|r=` and as the `routes` list of
+   `GET /partner-outings?for_route=|for_waypoint=`. No string `document_id`: the UI types it as a number for links.
+   OpenAPI, `routes.txt`, contract snapshots.
+5. **Fill the existing routes**: one `INSERT ... SELECT DISTINCT` over `partner_outings.routes` (title of the most
+   recent outing), run once as a CLI, idempotent. Not in a migration (the API is deployed alone, `alembic upgrade head`
+   runs while the old version serves). Facts arrive as the next runs read them; run
+   `python -m c2corg_api.partners shapes skitour` with a valid key before relying on `/api/topos`.
+6. **Docs**: `docs/partner-outings.md` ("Partner routes" says "a route has no row of its own"), the comments on
+   `PartnerOuting.routes` and `HarvestedRoute`.
+
+Caveats: gipfelbuch route ids are `name:` keys (section 4.4), so one route can appear twice if its summit name or
+altitude varies; skitourenportal and on-ice give no routes. Licences: skitour topo-guide facts CC BY-SA 4.0, outing
+data CC BY-NC-ND 4.0, hence `licence` per row.
+
+### 8.4 Later, not in this PR
+
+- Per-route waypoint links `partner_route_waypoints(route_id, document_id, role, method, score)` (the report's option B)
+  fed by skitour `/api/topo/{id}` (1000 requests / 24 h): outings that name a topo but have no link would join the
+  `summit` group of 2891.
+- A stored c2c route match with a manual override (`partner_route_documents` of patch 0007), only if read-time
+  matching shows its cost or needs corrections.
 
 ## 9. Constraints, conventions and gotchas (all **verified** in the session unless stated)
 
@@ -523,12 +499,12 @@ requests; the production c2c API answers 429 after many page loads in a row.
 
 ## 11. Open items at handover
 
-- PR 2891 (relation labels) is open and conflicting (203 commits behind); c2c_ui#5550 waits for it. PR 2920 must be rebased
-  (120 commits behind, conflicts) or replaced. Both will need commits under the owner's identity (see section 9).
-- Index and cost: a GIN `jsonb_path_ops` index on `partner_outings.routes` (containment search) if it shows in slow queries;
-  caching of the route matching by route id; sorting by relation first removes the top-N shortcut on the date index (all
-  unmeasured at production size).
-- Waypoint links of older outings come only from the backfill; per-route links do not exist yet.
+- PR 2891 (relation labels): open, one conflict with master (`web/openapi.py`); c2c_ui#5550 waits for it. Step 0 of 8.3.
+- PR 2920: open, one conflict with master and one with 2891; becomes the vehicle of the table (8.1). Both PRs need
+  commits under the owner's identity (section 9; this cloud environment sets it).
+- Unmeasured at production size: the cost of read-time matching per request, and sorting by relation first (2891)
+  removing the top-N shortcut on the date index.
+- Waypoint links of older outings come only from the backfill; per-route links are deferred (8.4).
 
 ## 12. Quick pointers
 

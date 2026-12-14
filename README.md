@@ -2,8 +2,8 @@
 
 Start with [`HANDOVER.md`](HANDOVER.md).
 
-- `HANDOVER.md`: state of PRs 2792 / 2891 / 2920, the scrapped catalogue design and how to recover it, the matcher,
-  the findings of the exploratory report, a suggested direction for a dedicated partner-route model, constraints.
+- `HANDOVER.md`: start with its section 8, the agreed plan (a `partner_routes` table on the PR 2920 branch, served
+  through PR 2891), then the constraints (section 9); the rest is background.
 - `partner-routes-and-c2c.artifact.html`: the exploratory report (open it in a browser).
 - `partner-routes-before-after.svg`: before / scrapped catalogue / lighter alternative.
 - `scrapped-catalogue-design/`: the 8 commits of the scrapped design as patches (`git am` on `505bfe4f`) and the
